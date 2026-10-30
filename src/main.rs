@@ -38,6 +38,16 @@ async fn main() {
 
     let (sender, msgs) = event_stream::<String>();
 
+    let udp = tokio::net::UdpSocket::bind("localhost:8888").await.unwrap();
+
+    let mut buf = [0; 1024];
+    loop {
+        let (len, addr) = udp.recv_from(&mut buf).await.unwrap();
+        let buf = buf[0..len].to_vec();
+        println!("msg = {}", String::from_utf8(buf).unwrap());
+        udp.send_to("hi!".as_bytes(), addr).await.unwrap();
+    }
+
     let result = tokio::try_join!(act(msgs), start_http_api(&cfg.address, cfg.port, sender));
     result.expect("failed");
     // match result {

@@ -1,24 +1,38 @@
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use axum;
 use axum::extract::State;
 use axum::routing::{get, post};
 use tokio;
+use tokio::sync::mpsc;
 
-pub async fn start_http_api(addr: &String, port: u16) -> Result<(), std::io::Error> {
-    let state: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
+use crate::raft::Event;
+
+struct Context {
+    sender: mpsc::Sender<Event<String>>,
+}
+
+pub async fn start_http_api(
+    addr: &String,
+    port: u16,
+    sender: mpsc::Sender<Event<String>>,
+) -> Result<(), std::io::Error> {
+    let state = Arc::new(Context { sender });
 
     let router = axum::Router::new()
         .route("/status", get(status))
+        .route("/message", post(message))
         .with_state(state);
     let full_addr = format!("{}:{}", addr, port);
     let listener = tokio::net::TcpListener::bind(full_addr).await?;
     axum::serve(listener, router).await
 }
 
-async fn status(state: State<Arc<Mutex<i32>>>) -> String {
-    let mut s = state.lock().unwrap();
-    *s += 1;
-    format!("OK {}", s)
+async fn message(State(ctx): State<Arc<Context>>, body: String) -> &'static str {
+    let _ = ctx.sender.send(Event::Msg(body)).await;
+    "Received"
+}
+
+async fn status() -> &'static str {
+    "OK"
 }

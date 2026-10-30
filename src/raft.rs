@@ -1,33 +1,37 @@
-use futures;
-use futures::Stream;
-use tokio::time::{Duration, Instant, interval};
-use tokio_stream::StreamExt;
-use tokio_stream::wrappers::IntervalStream;
+use futures::{Stream, StreamExt, stream::BoxStream};
+use std::fmt::Debug;
+use tokio::sync::mpsc;
+use tokio::time::{Duration, interval};
+use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 
 const DEFAULT_INTERVAL_MILLIS: u64 = 2000;
 
 #[derive(Debug)]
-enum Event {
+pub enum Event<Context> {
     Tick,
-    Msg,
+    Msg(Context),
 }
 
 fn tick_stream() -> IntervalStream {
     let interval = interval(Duration::from_millis(DEFAULT_INTERVAL_MILLIS));
-    let x: IntervalStream = IntervalStream::new(interval);
-    // x.map(|z| Event::Tick);
-    x
+    IntervalStream::new(interval)
 }
 
-pub async fn act() {
+pub type EventStream = BoxStream<'static, Event<()>>;
+
+pub fn event_stream() -> (mpsc::Sender<Event<()>>, EventStream) {
+    let (sender, receiver) = mpsc::channel(128);
+    (sender, ReceiverStream::new(receiver).boxed())
+}
+
+pub async fn act<Context, Events>(msgs: Events)
+where
+    Context: Debug,
+    Events: Stream<Item = Event<Context>> + Unpin,
+{
     let ticks = tick_stream().map(|_| Event::Tick);
-    let remote = tick_stream().map(|_| Event::Msg);
-
-    let mut events = futures::stream::select(ticks, remote);
-
-    loop {
-        if let Some(x) = events.next().await {
-            println!("Event = {:?}", x);
-        }
+    let mut events = futures::stream::select(ticks, msgs);
+    while let Some(event) = events.next().await {
+        println!("Event = {:?}", event);
     }
 }

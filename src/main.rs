@@ -7,7 +7,7 @@ mod stm;
 use crate::api::http::start_http_api;
 use crate::conf::ElectdConfig;
 use crate::logger::init_logger;
-use crate::raft::act;
+use crate::raft::{Event, act, event_stream};
 use config::Config;
 use log::{error, info};
 use tokio;
@@ -36,7 +36,15 @@ async fn main() {
     info!("list of nodes: {:?}", cfg.nodes);
     info!("starting api on {}:{}", cfg.address, cfg.port);
 
-    act().await;
+    let (sender, msgs) = event_stream();
+
+    // Any task that owns `sender` can put events into the stream.
+    sender
+        .send(Event::Msg(()))
+        .await
+        .expect("event stream receiver stopped");
+
+    act(msgs).await;
 
     match start_http_api(&cfg.address, cfg.port).await {
         Ok(_) => info!("http api stopped"),

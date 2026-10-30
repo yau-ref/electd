@@ -1,13 +1,26 @@
 mod api;
 mod conf;
 mod logger;
+mod raft;
+mod stm;
 
 use crate::api::http::start_http_api;
 use crate::conf::ElectdConfig;
 use crate::logger::init_logger;
+use crate::raft::act;
 use config::Config;
 use log::{error, info};
 use tokio;
+
+// Client address and endpoint
+//
+struct SharedState {}
+
+// TODO:hm, maybe make it stream-like?
+//
+// stm is needed
+//
+//
 
 #[tokio::main]
 async fn main() {
@@ -22,6 +35,8 @@ async fn main() {
 
     info!("list of nodes: {:?}", cfg.nodes);
     info!("starting api on {}:{}", cfg.address, cfg.port);
+
+    act().await;
 
     match start_http_api(&cfg.address, cfg.port).await {
         Ok(_) => info!("http api stopped"),

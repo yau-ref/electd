@@ -1,9 +1,14 @@
 mod conf;
+mod logger;
 
 use crate::conf::ElectdConfig;
+use crate::logger::init_logger;
 use config::Config;
+use log::info;
 
 fn main() {
+    init_logger();
+    info!("starting node");
     let cfg: ElectdConfig = Config::builder()
         .add_source(::config::File::with_name("config"))
         .build()
@@ -11,6 +16,6 @@ fn main() {
         .try_deserialize()
         .expect("failed to parse config file");
 
-    println!("list of nodes: {:?}", cfg.nodes);
-    println!("starting api on {}:{}", cfg.address, cfg.port);
+    info!("list of nodes: {:?}", cfg.nodes);
+    info!("starting api on {}:{}", cfg.address, cfg.port);
 }

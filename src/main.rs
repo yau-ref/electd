@@ -1,12 +1,16 @@
+mod api;
 mod conf;
 mod logger;
 
+use crate::api::http::start_http_api;
 use crate::conf::ElectdConfig;
 use crate::logger::init_logger;
 use config::Config;
-use log::info;
+use log::{error, info};
+use tokio;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     init_logger();
     info!("starting node");
     let cfg: ElectdConfig = Config::builder()
@@ -18,4 +22,9 @@ fn main() {
 
     info!("list of nodes: {:?}", cfg.nodes);
     info!("starting api on {}:{}", cfg.address, cfg.port);
+
+    match start_http_api(&cfg.address, cfg.port).await {
+        Ok(_) => info!("http api stopped"),
+        Err(err) => error!("http api failed: {}", err),
+    }
 }

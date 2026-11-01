@@ -9,10 +9,8 @@ use crate::conf::ElectdConfig;
 use crate::logger::init_logger;
 use crate::raft::{act, event_stream};
 use config::Config;
-use log::{error, info};
+use log::info;
 use std::net::SocketAddr;
-use std::net::ToSocketAddrs;
-use std::time::Instant;
 use tokio;
 use tokio::net::UdpSocket;
 
@@ -22,12 +20,6 @@ struct RaftState {
     socket: UdpSocket,
     nodes: Vec<SocketAddr>,
     epoch: i32,
-}
-
-struct Node {
-    addr: SocketAddr,
-    last_seen: Instant,
-    leader: bool,
 }
 
 // TODO:hm, maybe make it stream-like?
@@ -49,41 +41,11 @@ async fn main() {
 
     info!("list of nodes: {:?}", cfg.nodes);
     info!("starting api on {}:{}", cfg.address, cfg.port);
-
     let (sender, msgs) = event_stream::<String>();
 
-    let udp = tokio::net::UdpSocket::bind("127.0.0.1:8888").await.unwrap();
-    let now = Instant::now();
-
-    let nodes: Vec<Node> = cfg
-        .nodes
-        .iter()
-        .flat_map(|node_addr| node_addr.to_socket_addrs())
-        .flatten()
-        .map(|addr| Node {
-            addr: addr,
-            last_seen: now,
-            leader: false,
-        })
-        .collect();
-
-    let mut buf = [0; 1024];
-    info!("UDP socket bound to {}", udp.local_addr().unwrap());
-    loop {
-        let (len, _) = udp.recv_from(&mut buf).await.unwrap();
-        let msg = String::from_utf8(buf[0..len].to_vec()).unwrap();
-        println!("msg = {}", &msg);
-        for node in &nodes {
-            info!("Sending msg {:?} to {:?}", msg, node.addr);
-            let res = udp.send_to(&buf[0..len], node.addr).await;
-            info!("Err sending = {:?}", res);
-        }
-    }
-
-    let result = tokio::try_join!(act(msgs), start_http_api(&cfg.address, cfg.port, sender));
+    let result = tokio::try_join!(
+        act(msgs, &cfg),
+        start_http_api(&cfg.address, cfg.port, sender)
+    );
     result.expect("failed");
-    // match result {
-    // Ok(_) => info!("http api stopped"),
-    // Err(err) => error!("http api failed: {}", err),
-    // }
 }

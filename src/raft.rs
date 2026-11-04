@@ -103,14 +103,22 @@ where
     Ok(())
 }
 
+const ALIVE_MSG: &str = "ALIVE";
+
 async fn act_follower<Context>(state: &State, event: Event<Context>)
 where
     Context: Debug,
 {
-    let msg_text = format!("{:?}", event);
-    for node in &state.nodes {
+    match event {
+        Event::Tick => send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await,
+        Event::Msg(_) => todo!(),
+    }
+}
+
+async fn send(socket: &UdpSocket, nodes: &Vec<Node>, msg_text: String) {
+    for node in nodes {
         info!("Sending msg {:?} to {:?}", msg_text, node.addr);
-        let res = state.socket.send_to(msg_text.as_bytes(), node.addr).await;
+        let res = socket.send_to(msg_text.as_bytes(), node.addr).await;
         info!("Sent = {:?}", res)
     }
 }

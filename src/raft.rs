@@ -105,13 +105,20 @@ where
 
 const ALIVE_MSG: &str = "ALIVE";
 
-async fn act_follower<Context>(state: &State, event: Event<Context>)
+async fn act_follower<Context>(state: &mut State, event: Event<Context>)
 where
     Context: Debug,
 {
     match event {
         Event::Tick => {
             // todo: check if leader is still valid
+            let leader = state.nodes.iter_mut().find(|x| x.leader);
+            if let Some(leader) = leader {
+                if leader.last_seen + Duration::from_secs(30) > Instant::now() {
+                    // todo: init election
+                }
+            }
+
             send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await
         }
         Event::Msg(msg) => {

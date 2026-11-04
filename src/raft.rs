@@ -110,8 +110,19 @@ where
     Context: Debug,
 {
     match event {
-        Event::Tick => send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await,
-        Event::Msg(_) => todo!(),
+        Event::Tick => {
+            // todo: check if leader is still valid
+            send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await
+        }
+        Event::Msg(msg) => {
+            // todo: impl
+            // msg can be:
+            //  - tick from other node => update last_seen of the node
+            //  - candidate => elect and send confirmation
+            //  - election confirmation => ok
+
+            format!("{:?}", msg);
+        }
     }
 }
 

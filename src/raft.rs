@@ -1,9 +1,11 @@
+use crate::stm::NodeRaftState;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
 use std::fmt::Debug;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::time::Instant;
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
@@ -20,6 +22,13 @@ struct Node {
     addr: SocketAddr,
     last_seen: Instant,
     leader: bool,
+}
+
+struct State {
+    node_state: NodeRaftState,
+    socket: UdpSocket,
+    nodes: Vec<Node>,
+    epoch: i32,
 }
 
 fn tick_stream() -> IntervalStream {
@@ -57,8 +66,18 @@ where
 
     let udp = tokio::net::UdpSocket::bind("127.0.0.1:8888").await.unwrap();
 
+    let mut state = State {
+        node_state: NodeRaftState::Follower,
+        socket: udp,
+        nodes: nodes,
+        epoch: 0,
+    };
+
     // let mut buf = [0; 1024];
-    info!("UDP socket bound to {}", udp.local_addr().unwrap());
+    info!(
+        "UDP socket bound to {}",
+        &state.socket.local_addr().unwrap()
+    );
     // loop {
     // let (len, _) = udp.recv_from(&mut buf).await.unwrap();
     // let msg = String::from_utf8(buf[0..len].to_vec()).unwrap();
@@ -74,12 +93,24 @@ where
     let mut events = futures::stream::select(ticks, msgs);
     while let Some(event) = events.next().await {
         println!("Event = {:?}", event);
-        let msg_text = format!("{:?}", event);
-        for node in &nodes {
-            info!("Sending msg {:?} to {:?}", msg_text, node.addr);
-            let res = udp.send_to(msg_text.as_bytes(), node.addr).await;
+        match state.node_state {
+            NodeRaftState::Leader => todo!(),
+            NodeRaftState::Candidate { term } => todo!(),
+            NodeRaftState::Follower => act_follower(&state, event).await,
         }
     }
     // todo: add proper error handling
     Ok(())
+}
+
+async fn act_follower<Context>(state: &State, event: Event<Context>)
+where
+    Context: Debug,
+{
+    let msg_text = format!("{:?}", event);
+    for node in &state.nodes {
+        info!("Sending msg {:?} to {:?}", msg_text, node.addr);
+        let res = state.socket.send_to(msg_text.as_bytes(), node.addr).await;
+        info!("Sent = {:?}", res)
+    }
 }

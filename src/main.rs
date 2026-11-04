@@ -10,23 +10,7 @@ use crate::logger::init_logger;
 use crate::raft::{act, event_stream};
 use config::Config;
 use log::info;
-use std::net::SocketAddr;
 use tokio;
-use tokio::net::UdpSocket;
-
-// Client address and endpoint
-//
-struct RaftState {
-    socket: UdpSocket,
-    nodes: Vec<SocketAddr>,
-    epoch: i32,
-}
-
-// TODO:hm, maybe make it stream-like?
-//
-// stm is needed
-//
-//
 
 #[tokio::main]
 async fn main() {

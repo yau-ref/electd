@@ -1,6 +1,6 @@
-enum NodeState {
+pub enum NodeRaftState {
     Leader,
-    Candidate,
+    Candidate { term: i32 },
     Follower,
 }
 
@@ -11,3 +11,4 @@ enum RaftSTM {
 }
 
 //  futures::stream::select(local, remote);
+// term

@@ -10,9 +10,9 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 
-type Term = usize;
-type Cmd = String;
-type NodeId = String
+type Term = u32;
+type Entry = String;
+type NodeId = String;
 
 const DEFAULT_INTERVAL_MILLIS: u64 = 2000;
 
@@ -22,22 +22,23 @@ pub enum Event<Context> {
     Msg(Context),
 }
 
+#[derive(Debug)]
 enum RaftMsg<'a> {
     VoteRequest,
     VoteResponse,
 
     AppendRequest {
         leader_id: NodeId,
-        current_term: Term,
-        prefix_len: usize,
-        prefix_term: Term,
-        commit_length: usize,
-        suffix: &'a [Cmd],
+        term: Term,
+        prev_log_index: u32,
+        prev_log_term: Term,
+        commit_index: u32,
+        entries: &'a [Entry],
     },
     AppendResponse {
-      term:  Term,
-      accepted: bool
-    }
+        term: Term,
+        accepted: bool,
+    },
 }
 
 struct Node {
@@ -50,7 +51,12 @@ struct State {
     node_state: NodeRaftState,
     socket: UdpSocket,
     nodes: Vec<Node>,
-    term: i32,
+    term: u32,
+    entries: Entries,
+}
+
+struct Entries {
+    entries: Vec<Entry>,
 }
 
 fn tick_stream() -> IntervalStream {
@@ -89,10 +95,13 @@ where
     let udp = tokio::net::UdpSocket::bind("127.0.0.1:8888").await.unwrap();
 
     let mut state = State {
-        node_state: NodeRaftState::Follower,
+        node_state: NodeRaftState::Leader, // default should be follower
         socket: udp,
         nodes: nodes,
         term: 0,
+        entries: Entries {
+            entries: vec!["hi".to_string()],
+        },
     };
 
     // let mut buf = [0; 1024];
@@ -116,7 +125,7 @@ where
     while let Some(event) = events.next().await {
         println!("Event = {:?}", event);
         match state.node_state {
-            NodeRaftState::Leader => todo!(),
+            NodeRaftState::Leader => act_leader(&mut state, event).await,
             NodeRaftState::Candidate { term } => todo!(),
             NodeRaftState::Follower => act_follower(&mut state, event).await,
         }
@@ -125,22 +134,24 @@ where
     Ok(())
 }
 
-
-
 async fn act_leader<Context>(state: &mut State, event: Event<Context>)
 where
     Context: Debug,
 {
-
     match event {
         Event::Tick => {
-
-            RaftMsg::
-            send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await
+            let append_request = RaftMsg::AppendRequest {
+                leader_id: "xxx".to_string(),
+                term: state.term,
+                prev_log_index: 0,
+                prev_log_term: state.term,
+                commit_index: 0,
+                entries: &state.entries.entries, // do not send all entries
+            };
+            send(&state.socket, &state.nodes, &append_request).await
         }
         Event::Msg(_) => todo!(),
     }
-
 }
 
 // todo:
@@ -164,7 +175,7 @@ where
                 }
             }
 
-            send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await
+            // send(&state.socket, &state.nodes, "ack".to_string()).await
         }
         Event::Msg(msg) => {
             // todo: impl
@@ -178,7 +189,8 @@ where
     }
 }
 
-async fn send(socket: &UdpSocket, nodes: &Vec<Node>, msg_text: String) {
+async fn send<'a>(socket: &UdpSocket, nodes: &Vec<Node>, msg: &RaftMsg<'a>) {
+    let msg_text = format!("{:?}", msg);
     for node in nodes {
         info!("Sending msg {:?} to {:?}", msg_text, node.addr);
         let res = socket.send_to(msg_text.as_bytes(), node.addr).await;

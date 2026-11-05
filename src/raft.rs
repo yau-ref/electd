@@ -10,12 +10,34 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 
+type Term = usize;
+type Cmd = String;
+type NodeId = String
+
 const DEFAULT_INTERVAL_MILLIS: u64 = 2000;
 
 #[derive(Debug)]
 pub enum Event<Context> {
     Tick,
     Msg(Context),
+}
+
+enum RaftMsg<'a> {
+    VoteRequest,
+    VoteResponse,
+
+    AppendRequest {
+        leader_id: NodeId,
+        current_term: Term,
+        prefix_len: usize,
+        prefix_term: Term,
+        commit_length: usize,
+        suffix: &'a [Cmd],
+    },
+    AppendResponse {
+      term:  Term,
+      accepted: bool
+    }
 }
 
 struct Node {
@@ -28,7 +50,7 @@ struct State {
     node_state: NodeRaftState,
     socket: UdpSocket,
     nodes: Vec<Node>,
-    epoch: i32,
+    term: i32,
 }
 
 fn tick_stream() -> IntervalStream {
@@ -70,7 +92,7 @@ where
         node_state: NodeRaftState::Follower,
         socket: udp,
         nodes: nodes,
-        epoch: 0,
+        term: 0,
     };
 
     // let mut buf = [0; 1024];
@@ -96,15 +118,38 @@ where
         match state.node_state {
             NodeRaftState::Leader => todo!(),
             NodeRaftState::Candidate { term } => todo!(),
-            NodeRaftState::Follower => act_follower(&state, event).await,
+            NodeRaftState::Follower => act_follower(&mut state, event).await,
         }
     }
     // todo: add proper error handling
     Ok(())
 }
 
-const ALIVE_MSG: &str = "ALIVE";
 
+
+async fn act_leader<Context>(state: &mut State, event: Event<Context>)
+where
+    Context: Debug,
+{
+
+    match event {
+        Event::Tick => {
+
+            RaftMsg::
+            send(&state.socket, &state.nodes, ALIVE_MSG.to_string()).await
+        }
+        Event::Msg(_) => todo!(),
+    }
+
+}
+
+// todo:
+// VoteRequest(candidate id, candidate term, num log entries of candidate, candidate's log term)
+// when new vote comes we check candidate term with the current one and assign the new one (even though election is not yet completed)
+//
+
+// todo: election timer
+// heartbeat timeout
 async fn act_follower<Context>(state: &mut State, event: Event<Context>)
 where
     Context: Debug,

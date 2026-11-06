@@ -74,7 +74,7 @@ impl Raft {
         // stm
         let mut state = NodeRaftState::default();
         while let Some(event) = events.next().await {
-            info!("event = {:?}", event);
+            info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             state = match state {
                 NodeRaftState::Leader => self.act_leader(event).await,
                 NodeRaftState::Candidate {

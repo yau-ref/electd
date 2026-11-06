@@ -3,6 +3,7 @@ mod conf;
 mod logger;
 mod raft;
 mod stm;
+mod types;
 
 use crate::api::http::start_http_api;
 use crate::conf::ElectdConfig;

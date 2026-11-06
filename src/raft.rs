@@ -1,7 +1,7 @@
 use crate::stm::NodeRaftState;
+use crate::types::*;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
-use std::fmt::Debug;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::time::Instant;
@@ -10,37 +10,8 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 
-type Term = u32;
-type Entry = String;
-type NodeId = String;
-
 // random 150ms and 300ms
 const DEFAULT_INTERVAL_MILLIS: u64 = 2000;
-
-#[derive(Debug)]
-pub enum Event {
-    Tick,
-    Msg(RaftMsg),
-}
-
-#[derive(Debug)]
-pub enum RaftMsg {
-    VoteRequest,
-    VoteResponse,
-
-    AppendRequest {
-        leader_id: NodeId,
-        term: Term,
-        prev_log_index: u32,
-        prev_log_term: Term,
-        commit_index: u32,
-        entries: Vec<Entry>,
-    },
-    AppendResponse {
-        term: Term,
-        accepted: bool,
-    },
-}
 
 struct Node {
     addr: SocketAddr,
@@ -78,10 +49,6 @@ struct Candidate {
 
 struct Leader {
     next_index: Vec<u32>,
-}
-
-struct Entries {
-    entries: Vec<Entry>,
 }
 
 fn tick_stream() -> IntervalStream {

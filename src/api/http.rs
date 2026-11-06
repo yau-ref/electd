@@ -6,7 +6,7 @@ use axum::routing::{get, post};
 use tokio;
 use tokio::sync::mpsc;
 
-use crate::raft::{Event, RaftMsg};
+use crate::types::{Event, RaftMsg};
 
 struct Context {
     sender: mpsc::Sender<Event>,

@@ -1,0 +1,32 @@
+pub type Term = u32;
+pub type Entry = String;
+pub type NodeId = String;
+
+#[derive(Debug)]
+pub enum Event {
+    Tick,
+    Msg(RaftMsg),
+}
+
+#[derive(Debug)]
+pub enum RaftMsg {
+    VoteRequest,
+    VoteResponse,
+
+    AppendRequest {
+        leader_id: NodeId,
+        term: Term,
+        prev_log_index: u32,
+        prev_log_term: Term,
+        commit_index: u32,
+        entries: Vec<Entry>,
+    },
+    AppendResponse {
+        term: Term,
+        accepted: bool,
+    },
+}
+
+pub struct Entries {
+    pub entries: Vec<Entry>,
+}

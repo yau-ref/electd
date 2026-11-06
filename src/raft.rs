@@ -1,5 +1,6 @@
 use crate::stm::NodeRaftState;
 use crate::types::*;
+use futures::FutureExt;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
 use std::net::SocketAddr;
@@ -24,31 +25,6 @@ pub struct Raft {
     nodes: Vec<Node>,
     term: u32,
     entries: Entries,
-
-    behavior: Option<Box<dyn NodeBehavior>>,
-}
-
-trait NodeBehavior {
-    fn act(self: Box<Self>, state: &mut Raft, event: Event) -> Box<dyn NodeBehavior>;
-}
-
-struct Follower {
-    last_heartbeat: Instant,
-    leader_id: Option<NodeId>,
-}
-
-impl NodeBehavior for Follower {
-    fn act(self: Box<Self>, state: &mut Raft, event: Event) -> Box<dyn NodeBehavior> {
-        todo!()
-    }
-}
-
-struct Candidate {
-    votes_received: usize,
-}
-
-struct Leader {
-    next_index: Vec<u32>,
 }
 
 fn tick_stream() -> IntervalStream {
@@ -89,87 +65,96 @@ impl Raft {
             entries: Entries {
                 entries: vec!["hi".to_string()],
             },
-            behavior: Some(Box::new(Follower {
-                leader_id: None,
-                last_heartbeat: Instant::now(),
-            })),
         }
     }
 
     pub async fn act(&mut self, msgs: EventStream) -> Result<(), std::io::Error> {
         let ticks = tick_stream().map(|_| Event::Tick);
         let mut events = futures::stream::select(ticks, msgs);
-
+        // stm
+        let mut state = NodeRaftState::default();
         while let Some(event) = events.next().await {
-            println!("Event = {:?}", event);
-            let behavior = self.behavior.take().unwrap();
-            self.behavior = Some(behavior.act(self, event));
+            state = match state {
+                NodeRaftState::Leader => self.act_leader(event).await,
+                NodeRaftState::Candidate {
+                    term,
+                    votes_received,
+                } => self.act_candidate(term, votes_received).await,
+                NodeRaftState::Follower {
+                    last_heartbeat,
+                    leader_id,
+                } => self.act_follower(last_heartbeat, leader_id, event).await,
+            }
         }
         // todo: add proper error handling
         Ok(())
     }
 
-    // async fn act_leader<Context>(state: &mut State, event: Event<Context>)
-    // where
-    //     Context: Debug,
-    // {
-    //     match event {
-    //         Event::Tick => {
-    //             let append_request = RaftMsg::AppendRequest {
-    //                 leader_id: "xxx".to_string(),
-    //                 term: state.term,
-    //                 prev_log_index: 0,
-    //                 prev_log_term: state.term,
-    //                 commit_index: 0,
-    //                 entries: &state.entries.entries, // do not send all entries
-    //             };
-    //             send(&state.socket, &state.nodes, &append_request).await
-    //         }
-    //         Event::Msg(_) => todo!(),
-    //     }
-    // }
+    async fn act_candidate(&mut self, term: Term, votes_received: usize) -> NodeRaftState {
+        todo!("impl")
+    }
+
+    async fn act_leader(&mut self, event: Event) -> NodeRaftState {
+        match event {
+            Event::Tick => {
+                let append_request = RaftMsg::AppendRequest {
+                    leader_id: "xxx".to_string(),
+                    term: self.term,
+                    prev_log_index: 0,
+                    prev_log_term: self.term,
+                    commit_index: 0,
+                    entries: self.entries.entries.clone(), // do not send all entries
+                };
+                self.send(&self.nodes, &append_request).await
+            }
+            Event::Msg(_) => todo!(),
+        }
+        todo!()
+    }
 
     // todo:
     // VoteRequest(candidate id, candidate term, num log entries of candidate, candidate's log term)
     // when new vote comes we check candidate term with the current one and assign the new one (even though election is not yet completed)
-    //
 
     // todo: election timer
     // heartbeat timeout
-    //     async fn act_follower<Context>(state: &mut State, event: Event<Context>)
-    //     where
-    //         Context: Debug,
-    //     {
-    //         match event {
-    //             Event::Tick => {
-    //                 // todo: check if leader is still valid
-    //                 let leader = state.nodes.iter_mut().find(|x| x.leader);
-    //                 if let Some(leader) = leader {
-    //                     if leader.last_seen + Duration::from_secs(30) > Instant::now() {
-    //                         // todo: init election
-    //                     }
-    //                 }
-    //
-    //                 // send(&state.socket, &state.nodes, "ack".to_string()).await
-    //             }
-    //             Event::Msg(msg) => {
-    //                 // todo: impl
-    //                 // msg can be:
-    //                 //  - tick from other node => update last_seen of the node
-    //                 //  - candidate => elect and send confirmation
-    //                 //  - election confirmation => ok
-    //
-    //                 format!("{:?}", msg);
-    //             }
-    //         }
-    //     }
+    async fn act_follower(
+        &mut self,
+        last_heartbeat: Instant,
+        leader_id: Option<NodeId>,
+        event: Event,
+    ) -> NodeRaftState {
+        match event {
+            Event::Tick => {
+                // todo: check if leader is still valid
+                // let leader = self.nodes.iter().find(|x| x.leader);
+                // if let Some(leader) = leader {
+                //     if leader.last_seen + Duration::from_secs(30) > Instant::now() {
+                //         // todo: init election
+                //     }
+                // }
 
-    // async fn send<'a>(socket: &UdpSocket, nodes: &Vec<Node>, msg: &RaftMsg<'a>) {
-    //     let msg_text = format!("{:?}", msg);
-    //     for node in nodes {
-    //         info!("Sending msg {:?} to {:?}", msg_text, node.addr);
-    //         let res = socket.send_to(msg_text.as_bytes(), node.addr).await;
-    //         info!("Sent = {:?}", res)
-    //     }
-    // }
+                // send(&state.socket, &state.nodes, "ack".to_string()).await
+            }
+            Event::Msg(msg) => {
+                // todo: impl
+                // msg can be:
+                //  - tick from other node => update last_seen of the node
+                //  - candidate => elect and send confirmation
+                //  - election confirmation => ok
+
+                format!("{:?}", msg);
+            }
+        }
+        todo!()
+    }
+
+    async fn send(self: &Self, nodes: &Vec<Node>, msg: &RaftMsg) {
+        let msg_text = format!("{:?}", msg);
+        for node in nodes {
+            info!("Sending msg {:?} to {:?}", msg_text, node.addr);
+            let res = self.socket.send_to(msg_text.as_bytes(), node.addr).await;
+            info!("Sent = {:?}", res)
+        }
+    }
 }

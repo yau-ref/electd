@@ -1,16 +1,24 @@
-use std::fmt::Debug;
+use std::time::Instant;
+
+use crate::types::NodeId;
 
 pub enum NodeRaftState {
     Leader,
-    Candidate { term: i32 },
-    Follower,
+    Candidate {
+        term: u32,
+        votes_received: usize,
+    },
+    Follower {
+        last_heartbeat: Instant,
+        leader_id: Option<NodeId>,
+    },
 }
 
-enum RaftSTM {
-    Stable,
-    Election,
-    Elected,
+impl Default for NodeRaftState {
+    fn default() -> Self {
+        Self::Follower {
+            last_heartbeat: Instant::now(),
+            leader_id: None,
+        }
+    }
 }
-
-//  futures::stream::select(local, remote);
-// term

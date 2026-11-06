@@ -21,7 +21,7 @@ pub async fn start_http_api(
 
     let router = axum::Router::new()
         .route("/status", get(status))
-        .route("/message", post(message))
+        .route("/voteresponse", post(message))
         .with_state(state);
     let full_addr = format!("{}:{}", addr, port);
     let listener = tokio::net::TcpListener::bind(full_addr).await?;
@@ -29,7 +29,7 @@ pub async fn start_http_api(
 }
 
 async fn message(State(ctx): State<Arc<Context>>, body: String) -> String {
-    let _ = ctx.sender.send(Event::Msg(RaftMsg::VoteRequest)).await;
+    let _ = ctx.sender.send(Event::Msg(RaftMsg::VoteResponse)).await;
     format!("Received {}", body)
 }
 

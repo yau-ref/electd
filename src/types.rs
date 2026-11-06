@@ -10,7 +10,9 @@ pub enum Event {
 
 #[derive(Debug)]
 pub enum RaftMsg {
-    VoteRequest,
+    VoteRequest {
+        term: Term,
+    },
     VoteResponse,
 
     AppendRequest {

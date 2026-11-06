@@ -6,16 +6,16 @@ use axum::routing::{get, post};
 use tokio;
 use tokio::sync::mpsc;
 
-use crate::raft::Event;
+use crate::raft::{Event, RaftMsg};
 
 struct Context {
-    sender: mpsc::Sender<Event<String>>,
+    sender: mpsc::Sender<Event>,
 }
 
 pub async fn start_http_api(
     addr: &String,
     port: u16,
-    sender: mpsc::Sender<Event<String>>,
+    sender: mpsc::Sender<Event>,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context { sender });
 
@@ -28,9 +28,9 @@ pub async fn start_http_api(
     axum::serve(listener, router).await
 }
 
-async fn message(State(ctx): State<Arc<Context>>, body: String) -> &'static str {
-    let _ = ctx.sender.send(Event::Msg(body)).await;
-    "Received"
+async fn message(State(ctx): State<Arc<Context>>, body: String) -> String {
+    let _ = ctx.sender.send(Event::Msg(RaftMsg::VoteRequest)).await;
+    format!("Received {}", body)
 }
 
 async fn status() -> &'static str {

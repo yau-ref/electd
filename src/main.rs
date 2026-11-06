@@ -7,8 +7,9 @@ mod stm;
 use crate::api::http::start_http_api;
 use crate::conf::ElectdConfig;
 use crate::logger::init_logger;
-use crate::raft::{act, event_stream};
+use crate::raft::{Raft, event_stream};
 use config::Config;
+use futures::StreamExt;
 use log::info;
 use tokio;
 
@@ -27,8 +28,10 @@ async fn main() {
     info!("starting api on {}:{}", cfg.address, cfg.port);
     let (sender, msgs) = event_stream::<String>();
 
+    let mut raft = Raft::new(&cfg).await;
+
     let result = tokio::try_join!(
-        act(msgs, &cfg),
+        raft.act(msgs.boxed()),
         start_http_api(&cfg.address, cfg.port, sender)
     );
     result.expect("failed");

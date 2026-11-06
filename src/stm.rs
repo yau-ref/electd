@@ -1,3 +1,5 @@
+use std::fmt::Debug;
+
 pub enum NodeRaftState {
     Leader,
     Candidate { term: i32 },

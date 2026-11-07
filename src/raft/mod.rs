@@ -52,6 +52,19 @@ pub fn event_stream<S: Send>() -> (mpsc::Sender<Event>, ReceiverStream<Event>) {
     (sender, ReceiverStream::new(receiver))
 }
 
+async fn node_events(sender: mpsc::Sender<Event>, socket: Arc<UdpSocket>) {
+    let mut buf: [u8; 4096] = [0; 4096];
+    while let Ok(len) = socket.recv(&mut buf).await {
+        let data = String::from_utf8(buf[..len].to_vec()).unwrap();
+        println!("XXX Recv {}", data);
+        let event: Event = Event::Msg(RaftMsg::VoteResponse {
+            term: 0,
+            granted: false,
+        });
+        sender.send(event).await;
+    }
+}
+
 pub fn parse_node_addr(node_address: &String) -> SocketAddr {
     // todo: make it better
     node_address
@@ -97,31 +110,19 @@ impl Raft {
         }
     }
 
-    async fn node_events(&self) -> ReceiverStream<Event> {
-        let mut buf: [u8; 4096] = [0; 4096];
-        let (sender, msgs) = event_stream::<RaftMsg>();
-        let socket = self.socket.clone();
-        // todo: join it and handle errors
-        let join_handler = tokio::spawn(async move {
-            while let Ok(len) = socket.recv(&mut buf).await {
-                let data = String::from_utf8(buf[..len].to_vec()).unwrap();
-                println!("XXX Recv {}", data);
-                let event: Event = Event::Msg(RaftMsg::VoteResponse {
-                    term: 0,
-                    granted: false,
-                });
-                sender.send(event).await;
-            }
-        });
-        msgs
-    }
-
     pub async fn act(&mut self, msgs: EventStream) -> Result<(), std::io::Error> {
         let ticks = tick_stream().map(|_| Event::Tick);
 
-        let nd_events = self.node_events().await;
+        let (sender, nd_msgs): (mpsc::Sender<Event>, ReceiverStream<Event>) =
+            event_stream::<RaftMsg>();
+
+        let nd_events = node_events(sender, self.socket.clone());
+        // todo: make proper join and error handling - if this or the main processing loop
+        // crashes both of them should be gracefully shutdown
+        let nd_events_join_hanlder = tokio::spawn(nd_events);
+
         // todo: select all?
-        let mut events = futures::stream::select(ticks, futures::stream::select(msgs, nd_events));
+        let mut events = futures::stream::select(ticks, futures::stream::select(msgs, nd_msgs));
 
         // stm
         let mut state = NodeRaftState::default();
@@ -150,8 +151,11 @@ impl Raft {
                 }
             }
         }
-        // todo: add proper error handling
-        Ok(())
+
+        // todo: add proper error handling and join
+        nd_events_join_hanlder
+            .await
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))
     }
 
     fn become_follower(

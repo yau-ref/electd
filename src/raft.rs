@@ -176,12 +176,6 @@ impl Raft {
         }
     }
 
-    // todo:
-    // VoteRequest(candidate id, candidate term, num log entries of candidate, candidate's log term)
-    // when new vote comes we check candidate term with the current one and assign the new one (even though election is not yet completed)
-
-    // todo: election timer
-    // heartbeat timeout
     async fn act_follower(
         &mut self,
         term: Term,
@@ -191,14 +185,6 @@ impl Raft {
     ) -> NodeRaftState {
         match event {
             Event::Tick => {
-                // todo: check if leader is still valid
-                // let leader = self.nodes.iter().find(|x| x.leader);
-                // if let Some(leader) = leader {
-                //     if leader.last_seen + Duration::from_secs(30) > Instant::now() {
-                //         // todo: init election
-                //     }
-                // }
-
                 match leader_id {
                     None if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
                         // init election by voting for self

@@ -12,6 +12,7 @@ pub enum Event {
 #[derive(Debug)]
 pub enum RaftMsg {
     VoteRequest {
+        candidate_id: NodeId,
         term: Term,
     },
     VoteResponse {
@@ -40,8 +41,8 @@ pub struct Entries {
 impl Display for RaftMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let x = match self {
-            RaftMsg::VoteRequest { term } => format!("{}({})", "VoteRequest", term),
-            RaftMsg::VoteResponse => format!("{}()", "VoteResponse"),
+            RaftMsg::VoteRequest { term, .. } => format!("{}({})", "VoteRequest", term),
+            RaftMsg::VoteResponse { .. } => format!("{}()", "VoteResponse"),
             RaftMsg::AppendRequest { term, .. } => format!("{}({})", "AppendRequest", term),
             RaftMsg::AppendResponse { term, accepted } => {
                 format!("{}({}, accepted={})", "AppendResponse", term, accepted)

@@ -29,7 +29,13 @@ pub async fn start_http_api(
 }
 
 async fn message(State(ctx): State<Arc<Context>>, body: String) -> String {
-    let _ = ctx.sender.send(Event::Msg(RaftMsg::VoteResponse)).await;
+    let _ = ctx
+        .sender
+        .send(Event::Msg(RaftMsg::VoteRequest {
+            candidate_id: "123".to_string(),
+            term: 0,
+        }))
+        .await;
     format!("Received {}", body)
 }
 

@@ -1,3 +1,7 @@
+mod candidate;
+mod follower;
+mod leader;
+
 use crate::stm::NodeRaftState::{self, Leader};
 use crate::types::Event::Tick;
 use crate::types::*;
@@ -118,127 +122,6 @@ impl Raft {
         }
         // todo: add proper error handling
         Ok(())
-    }
-
-    async fn act_candidate(
-        &mut self,
-        term: Term,
-        votes_received: usize,
-        election_started: Instant,
-        event: Event,
-    ) -> NodeRaftState {
-        if election_started.elapsed() > Duration::from_millis(3000) {
-            info!("Restarting elections as timeout reached!");
-            return NodeRaftState::Follower {
-                term,
-                last_heartbeat: Instant::now(),
-                leader_id: None,
-            };
-        }
-
-        match event {
-            Event::Msg(RaftMsg::VoteResponse {
-                term: vote_term,
-                granted,
-            }) if vote_term == term && granted => {
-                // todo: remember who sent votes to make sure
-                // that no duplicated votes could affect elections
-                let total_votes = votes_received + 1;
-                if total_votes > (self.nodes.len() + 1) / 2 {
-                    info!("Yaaay, I'm a leader now");
-                    NodeRaftState::Leader { term }
-                } else {
-                    info!(
-                        "Got {} votes, which is not enough, waiting for more",
-                        total_votes
-                    );
-                    self.become_candidate(term, total_votes, election_started)
-                }
-            }
-            _ => self.become_candidate(term, votes_received, election_started),
-        }
-    }
-
-    async fn act_leader(&mut self, term: Term, event: Event) -> NodeRaftState {
-        match event {
-            Event::Tick => {
-                let append_request = RaftMsg::AppendRequest {
-                    leader_id: self.own_id.clone(),
-                    term: term,
-                    prev_log_index: 0,
-                    prev_log_term: term, // todo: log term should be separate entity
-                    commit_index: 0,
-                    entries: self.entries.entries.clone(), // do not send all entries
-                };
-                self.send(&self.nodes, append_request).await;
-                NodeRaftState::Leader { term }
-            }
-            Event::Msg(_) => self.become_leader(term),
-        }
-    }
-
-    async fn act_follower(
-        &mut self,
-        term: Term,
-        last_heartbeat: Instant,
-        leader_id: Option<NodeId>,
-        event: Event,
-    ) -> NodeRaftState {
-        match event {
-            Event::Tick => {
-                match leader_id {
-                    None if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
-                        info!("No leader for too long, starting election");
-                        let new_term = term + 1;
-                        self.send(
-                            &self.nodes,
-                            RaftMsg::VoteRequest {
-                                term: new_term,
-                                candidate_id: self.own_id.clone(),
-                            },
-                        )
-                        .await;
-                        self.become_candidate(new_term, 1, Instant::now()) // 1 to count self
-                    }
-                    _ => self.become_follower(term, last_heartbeat, leader_id),
-                }
-            }
-            Event::Msg(msg) => {
-                match msg {
-                    RaftMsg::VoteRequest {
-                        term: suggested_term,
-                        candidate_id,
-                    } => {
-                        // todo: check if alrady voted
-                        if suggested_term <= term {
-                            if let Some(node) = self.node(candidate_id) {
-                                self.send_one(
-                                    node,
-                                    RaftMsg::VoteResponse {
-                                        term: suggested_term,
-                                        granted: false,
-                                    },
-                                )
-                                .await;
-                            }
-                        }
-                        self.become_follower(term, last_heartbeat, leader_id)
-                    }
-                    RaftMsg::AppendRequest {
-                        leader_id: from_id,
-                        term,
-                        prev_log_index,
-                        prev_log_term,
-                        commit_index,
-                        entries,
-                    } => {
-                        info!("Got append!");
-                        self.become_follower(term, Instant::now(), leader_id)
-                    }
-                    _ => todo!(),
-                }
-            }
-        }
     }
 
     fn become_follower(

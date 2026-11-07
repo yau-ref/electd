@@ -128,10 +128,12 @@ impl Raft {
         }
 
         match event {
-            Event::Msg(RaftMsg::VoteResponse) => {
+            Event::Msg(RaftMsg::VoteResponse {
+                term: vote_term,
+                granted,
+            }) if vote_term == term && granted => {
                 // todo: remember who sent votes to make sure
                 // that no duplicated votes could affect elections
-                // todo: check that vote comes for the right term
                 let total_votes = votes_received + 1;
                 if total_votes > (self.nodes.len() + 1) / 2 {
                     info!("Yaaay, I'm a leader now");

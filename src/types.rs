@@ -14,7 +14,10 @@ pub enum RaftMsg {
     VoteRequest {
         term: Term,
     },
-    VoteResponse,
+    VoteResponse {
+        term: Term,
+        granted: bool,
+    },
 
     AppendRequest {
         leader_id: NodeId,

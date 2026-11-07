@@ -104,13 +104,18 @@ impl Raft {
             },
             Event::Msg(msg) => match msg {
                 RaftMsg::VoteResponse => {
-                    if votes_received + 1 > (self.nodes.len() + 1) / 2 {
+                    let total_votes = votes_received + 1;
+                    if total_votes > (self.nodes.len() + 1) / 2 {
                         info!("Yaaay, I'm a leader now");
                         NodeRaftState::Leader {}
                     } else {
+                        info!(
+                            "Got {} votes, which is not enough, waiting for more",
+                            total_votes
+                        );
                         NodeRaftState::Candidate {
                             term: term,
-                            votes_received: votes_received + 1,
+                            votes_received: total_votes,
                         }
                     }
                 }
@@ -173,7 +178,7 @@ impl Raft {
                         .await;
                         NodeRaftState::Candidate {
                             term: self.term + 1,
-                            votes_received: 0,
+                            votes_received: 1, // 1 to count self
                         }
                     }
                     None => {

@@ -1,2 +1,3 @@
  - Proper error handling
  - Tests
+ - Event log

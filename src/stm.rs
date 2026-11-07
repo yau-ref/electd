@@ -9,6 +9,7 @@ pub enum NodeRaftState {
     Candidate {
         term: u32,
         votes_received: usize,
+        election_started: Instant,
     },
     Follower {
         term: u32,

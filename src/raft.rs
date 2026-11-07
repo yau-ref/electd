@@ -1,8 +1,10 @@
 use crate::stm::NodeRaftState::{self, Leader};
+use crate::types::Event::Tick;
 use crate::types::*;
 use futures::FutureExt;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
+use rand::{self, RngExt};
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::time::Instant;
@@ -11,8 +13,12 @@ use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 
-// random 150ms and 300ms
-const DEFAULT_INTERVAL_MILLIS: u64 = 2000;
+// election timeout is a random value between 150ms and 300ms
+// which serves two purposes: start election when no heartbeat come from leader and
+// to restart an ongoing election if it takes too long
+const ELECTION_TIMEOUT_MIN_MILLIS: usize = 1500; // 150ms in the paper
+const ELECTION_TIMEOUT_MAX_MILLIS: usize = 3000; // 300ms in the paper
+const HEARTBEAT_MILLIS: u64 = 300; // supposed to be /10 of election timeout
 
 struct Node {
     addr: SocketAddr,
@@ -25,10 +31,11 @@ pub struct Raft {
     nodes: Vec<Node>,
     entries: Entries,
     own_id: NodeId,
+    election_timeout: usize,
 }
 
 fn tick_stream() -> IntervalStream {
-    let interval = interval(Duration::from_millis(DEFAULT_INTERVAL_MILLIS));
+    let interval = interval(Duration::from_millis(HEARTBEAT_MILLIS));
     IntervalStream::new(interval)
 }
 
@@ -65,6 +72,9 @@ impl Raft {
             entries: Entries {
                 entries: vec!["hi".to_string()],
             },
+            election_timeout: rand::random_range(
+                ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
+            ),
         }
     }
 
@@ -74,13 +84,19 @@ impl Raft {
         // stm
         let mut state = NodeRaftState::default();
         while let Some(event) = events.next().await {
-            info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
+            if let Event::Msg(_) = event {
+                info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
+            }
             state = match state {
                 NodeRaftState::Leader { term } => self.act_leader(term, event).await,
                 NodeRaftState::Candidate {
                     term,
                     votes_received,
-                } => self.act_candidate(term, votes_received, event).await,
+                    election_started,
+                } => {
+                    self.act_candidate(term, votes_received, election_started, event)
+                        .await
+                }
                 NodeRaftState::Follower {
                     term,
                     last_heartbeat,
@@ -99,31 +115,40 @@ impl Raft {
         &mut self,
         term: Term,
         votes_received: usize,
+        election_started: Instant,
         event: Event,
     ) -> NodeRaftState {
-        match event {
-            Event::Tick => NodeRaftState::Candidate {
+        if election_started.elapsed() > Duration::from_millis(3000) {
+            info!("Restarting elections as timeout reached!");
+            return NodeRaftState::Follower {
                 term,
-                votes_received,
-            },
-            Event::Msg(msg) => match msg {
-                RaftMsg::VoteResponse => {
-                    let total_votes = votes_received + 1;
-                    if total_votes > (self.nodes.len() + 1) / 2 {
-                        info!("Yaaay, I'm a leader now");
-                        NodeRaftState::Leader { term }
-                    } else {
-                        info!(
-                            "Got {} votes, which is not enough, waiting for more",
-                            total_votes
-                        );
-                        NodeRaftState::Candidate {
-                            term: term,
-                            votes_received: total_votes,
-                        }
+                last_heartbeat: Instant::now(),
+                leader_id: None,
+            };
+        }
+
+        match event {
+            Event::Msg(RaftMsg::VoteResponse) => {
+                let total_votes = votes_received + 1;
+                if total_votes > (self.nodes.len() + 1) / 2 {
+                    info!("Yaaay, I'm a leader now");
+                    NodeRaftState::Leader { term }
+                } else {
+                    info!(
+                        "Got {} votes, which is not enough, waiting for more",
+                        total_votes
+                    );
+                    NodeRaftState::Candidate {
+                        term: term,
+                        votes_received: total_votes,
+                        election_started,
                     }
                 }
-                _ => todo!(),
+            }
+            _ => NodeRaftState::Candidate {
+                term,
+                votes_received,
+                election_started,
             },
         }
     }
@@ -180,10 +205,11 @@ impl Raft {
                         NodeRaftState::Candidate {
                             term: new_term,
                             votes_received: 1, // 1 to count self
+                            election_started: Instant::now(),
                         }
                     }
                     None => {
-                        info!("No leader, waiting to be reached");
+                        // info!("No leader, waiting to be reached");
                         NodeRaftState::Follower {
                             term: term,
                             last_heartbeat: last_heartbeat,
@@ -213,8 +239,10 @@ impl Raft {
         let msg_text = format!("{:?}", msg);
         for node in nodes {
             info!("Sending msg {:?} to {:?}", msg_text, node.addr);
-            let res = self.socket.send_to(msg_text.as_bytes(), node.addr).await;
-            info!("Sent = {:?}", res)
+            self.socket
+                .send_to(msg_text.as_bytes(), node.addr)
+                .await
+                .expect("msg should be sent");
         }
     }
 }

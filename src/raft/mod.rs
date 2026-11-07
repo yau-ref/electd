@@ -11,6 +11,7 @@ use log::{error, info};
 use rand::{self, RngExt};
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -32,7 +33,7 @@ struct Node {
 }
 
 pub struct Raft {
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
     nodes: Vec<Node>,
     entries: Entries,
     own_id: NodeId,
@@ -85,7 +86,7 @@ impl Raft {
 
         Raft {
             own_id: cfg.id.clone(),
-            socket: udp,
+            socket: Arc::new(udp),
             nodes: nodes,
             entries: Entries {
                 entries: vec!["hi".to_string()],
@@ -96,9 +97,32 @@ impl Raft {
         }
     }
 
+    async fn node_events(&self) -> ReceiverStream<Event> {
+        let mut buf: [u8; 4096] = [0; 4096];
+        let (sender, msgs) = event_stream::<RaftMsg>();
+        let socket = self.socket.clone();
+        // todo: join it and handle errors
+        let join_handler = tokio::spawn(async move {
+            while let Ok(len) = socket.recv(&mut buf).await {
+                let data = String::from_utf8(buf[..len].to_vec()).unwrap();
+                println!("XXX Recv {}", data);
+                let event: Event = Event::Msg(RaftMsg::VoteResponse {
+                    term: 0,
+                    granted: false,
+                });
+                sender.send(event).await;
+            }
+        });
+        msgs
+    }
+
     pub async fn act(&mut self, msgs: EventStream) -> Result<(), std::io::Error> {
         let ticks = tick_stream().map(|_| Event::Tick);
-        let mut events = futures::stream::select(ticks, msgs);
+
+        let nd_events = self.node_events().await;
+        // todo: select all?
+        let mut events = futures::stream::select(ticks, futures::stream::select(msgs, nd_events));
+
         // stm
         let mut state = NodeRaftState::default();
         while let Some(event) = events.next().await {

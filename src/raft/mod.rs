@@ -4,7 +4,7 @@ mod leader;
 
 use crate::stm::NodeRaftState::{self, Leader};
 use crate::types::Event::Tick;
-use crate::types::*;
+use crate::{conf, types::*};
 use futures::FutureExt;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
@@ -66,6 +66,7 @@ impl Raft {
         let nodes: Vec<Node> = cfg
             .nodes
             .iter()
+            .filter(|(node_id, _)| **node_id != cfg.id)
             .map(|(node_id, node_address)| Node {
                 id: node_id.clone(),
                 addr: parse_node_addr(node_address),
@@ -74,8 +75,12 @@ impl Raft {
             })
             .collect();
 
-        let udp = tokio::net::UdpSocket::bind("127.0.0.1:8888").await.unwrap();
-        // let mut buf = [0; 1024];
+        let this_node_addr = cfg
+            .nodes
+            .get(&cfg.id)
+            .expect("node id should be in the list of nodes");
+
+        let udp = tokio::net::UdpSocket::bind(this_node_addr).await.unwrap();
         info!("UDP socket bound to {}", udp.local_addr().unwrap());
 
         Raft {

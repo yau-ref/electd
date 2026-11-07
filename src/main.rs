@@ -20,6 +20,7 @@ async fn main() {
     info!("starting node");
     let cfg: ElectdConfig = Config::builder()
         .add_source(::config::File::with_name("config"))
+        .add_source(::config::Environment::with_prefix("ELECTD").separator("_"))
         .build()
         .expect("failed to find config file")
         .try_deserialize()
@@ -33,7 +34,7 @@ async fn main() {
 
     let result = tokio::try_join!(
         raft.act(msgs.boxed()),
-        start_http_api(&cfg.address, cfg.port, sender)
+        // start_http_api(&cfg.address, cfg.port, sender)
     );
     result.expect("failed");
 }

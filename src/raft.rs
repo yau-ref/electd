@@ -236,9 +236,9 @@ impl Raft {
     }
 
     async fn send(self: &Self, nodes: &Vec<Node>, msg: RaftMsg) {
-        let msg_text = format!("{:?}", msg);
+        let msg_text = format!("{}", msg);
         for node in nodes {
-            info!("Sending msg {:?} to {:?}", msg_text, node.addr);
+            info!("Sending msg {} to {}", msg_text, node.addr);
             self.socket
                 .send_to(msg_text.as_bytes(), node.addr)
                 .await

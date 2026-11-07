@@ -1,3 +1,4 @@
+use std::fmt::Display;
 pub type Term = u32;
 pub type Entry = String;
 pub type NodeId = String;
@@ -31,4 +32,19 @@ pub enum RaftMsg {
 
 pub struct Entries {
     pub entries: Vec<Entry>,
+}
+
+impl Display for RaftMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let x = match self {
+            RaftMsg::VoteRequest { term } => format!("{}({})", "VoteRequest", term),
+            RaftMsg::VoteResponse => format!("{}()", "VoteResponse"),
+            RaftMsg::AppendRequest { term, .. } => format!("{}({})", "AppendRequest", term),
+            RaftMsg::AppendResponse { term, accepted } => {
+                format!("{}({}, accepted={})", "AppendResponse", term, accepted)
+            }
+        };
+
+        write!(f, "{}", x)
+    }
 }

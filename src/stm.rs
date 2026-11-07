@@ -2,19 +2,22 @@ use crate::types::NodeId;
 use std::fmt::Display;
 use std::time::Instant;
 
+type Term = u32;
+
 pub enum NodeRaftState {
     Leader {
-        term: u32,
+        term: Term,
     },
     Candidate {
-        term: u32,
+        term: Term,
         votes_received: usize,
         election_started: Instant,
     },
     Follower {
-        term: u32,
+        term: Term,
         last_heartbeat: Instant,
         leader_id: Option<NodeId>,
+        voted_for: Option<(Term, NodeId)>,
     },
 }
 
@@ -24,6 +27,7 @@ impl Default for NodeRaftState {
             term: 0,
             last_heartbeat: Instant::now(),
             leader_id: None,
+            voted_for: None,
         }
     }
 }

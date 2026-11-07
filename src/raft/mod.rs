@@ -114,8 +114,9 @@ impl Raft {
                     term,
                     last_heartbeat,
                     leader_id,
+                    voted_for,
                 } => {
-                    self.act_follower(term, last_heartbeat, leader_id, event)
+                    self.act_follower(term, last_heartbeat, leader_id, voted_for, event)
                         .await
                 }
             }
@@ -129,11 +130,13 @@ impl Raft {
         term: Term,
         last_heartbeat: Instant,
         leader_id: Option<NodeId>,
+        voted_for: Option<(Term, NodeId)>,
     ) -> NodeRaftState {
         NodeRaftState::Follower {
             term,
             last_heartbeat,
             leader_id,
+            voted_for,
         }
     }
 
@@ -175,7 +178,7 @@ impl Raft {
         }
     }
 
-    fn node(self: &Self, node_id: NodeId) -> Option<&Node> {
-        self.nodes.iter().find(|node| node.id == node_id)
+    fn node(self: &Self, node_id: &NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|node| node.id == *node_id)
     }
 }

@@ -10,11 +10,7 @@ impl Raft {
     ) -> NodeRaftState {
         if election_started.elapsed() > Duration::from_millis(3000) {
             info!("Restarting elections as timeout reached!");
-            return NodeRaftState::Follower {
-                term,
-                last_heartbeat: Instant::now(),
-                leader_id: None,
-            };
+            return self.become_follower(term, Instant::now(), None, None);
         }
 
         match event {

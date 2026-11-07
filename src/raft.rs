@@ -23,8 +23,8 @@ struct Node {
 pub struct Raft {
     socket: UdpSocket,
     nodes: Vec<Node>,
-    term: u32,
     entries: Entries,
+    own_id: NodeId,
 }
 
 fn tick_stream() -> IntervalStream {
@@ -45,7 +45,7 @@ impl Raft {
         let nodes: Vec<Node> = cfg
             .nodes
             .iter()
-            .flat_map(|node_addr| node_addr.to_socket_addrs())
+            .flat_map(|(node_addr, x)| x.to_socket_addrs())
             .flatten()
             .map(|addr| Node {
                 addr: addr,
@@ -59,9 +59,9 @@ impl Raft {
         info!("UDP socket bound to {}", udp.local_addr().unwrap());
 
         Raft {
+            own_id: cfg.id.clone(),
             socket: udp,
             nodes: nodes,
-            term: 0,
             entries: Entries {
                 entries: vec!["hi".to_string()],
             },
@@ -76,15 +76,19 @@ impl Raft {
         while let Some(event) = events.next().await {
             info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             state = match state {
-                NodeRaftState::Leader => self.act_leader(event).await,
+                NodeRaftState::Leader { term } => self.act_leader(term, event).await,
                 NodeRaftState::Candidate {
                     term,
                     votes_received,
                 } => self.act_candidate(term, votes_received, event).await,
                 NodeRaftState::Follower {
+                    term,
                     last_heartbeat,
                     leader_id,
-                } => self.act_follower(last_heartbeat, leader_id, event).await,
+                } => {
+                    self.act_follower(term, last_heartbeat, leader_id, event)
+                        .await
+                }
             }
         }
         // todo: add proper error handling
@@ -107,7 +111,7 @@ impl Raft {
                     let total_votes = votes_received + 1;
                     if total_votes > (self.nodes.len() + 1) / 2 {
                         info!("Yaaay, I'm a leader now");
-                        NodeRaftState::Leader {}
+                        NodeRaftState::Leader { term }
                     } else {
                         info!(
                             "Got {} votes, which is not enough, waiting for more",
@@ -124,21 +128,21 @@ impl Raft {
         }
     }
 
-    async fn act_leader(&mut self, event: Event) -> NodeRaftState {
+    async fn act_leader(&mut self, term: Term, event: Event) -> NodeRaftState {
         match event {
             Event::Tick => {
-                // let append_request = RaftMsg::AppendRequest {
-                //     leader_id: "xxx".to_string(),
-                //     term: self.term,
-                //     prev_log_index: 0,
-                //     prev_log_term: self.term,
-                //     commit_index: 0,
-                //     entries: self.entries.entries.clone(), // do not send all entries
-                // };
-                // self.send(&self.nodes, append_request).await
-                NodeRaftState::Leader
+                let append_request = RaftMsg::AppendRequest {
+                    leader_id: self.own_id.clone(),
+                    term: term,
+                    prev_log_index: 0,
+                    prev_log_term: term, // todo: log term should be separate entity
+                    commit_index: 0,
+                    entries: self.entries.entries.clone(), // do not send all entries
+                };
+                self.send(&self.nodes, append_request).await;
+                NodeRaftState::Leader { term }
             }
-            Event::Msg(_) => NodeRaftState::Leader,
+            Event::Msg(_) => NodeRaftState::Leader { term },
         }
     }
 
@@ -150,6 +154,7 @@ impl Raft {
     // heartbeat timeout
     async fn act_follower(
         &mut self,
+        term: Term,
         last_heartbeat: Instant,
         leader_id: Option<NodeId>,
         event: Event,
@@ -169,21 +174,18 @@ impl Raft {
                         // init election by voting for self
                         //
                         info!("No leader for too long, starting election");
-                        self.send(
-                            &self.nodes,
-                            RaftMsg::VoteRequest {
-                                term: self.term + 1,
-                            },
-                        )
-                        .await;
+                        let new_term = term + 1;
+                        self.send(&self.nodes, RaftMsg::VoteRequest { term: new_term })
+                            .await;
                         NodeRaftState::Candidate {
-                            term: self.term + 1,
+                            term: new_term,
                             votes_received: 1, // 1 to count self
                         }
                     }
                     None => {
                         info!("No leader, waiting to be reached");
                         NodeRaftState::Follower {
+                            term: term,
                             last_heartbeat: last_heartbeat,
                             leader_id: leader_id,
                         }
@@ -199,6 +201,7 @@ impl Raft {
                 //  - election confirmation => ok
 
                 NodeRaftState::Follower {
+                    term: term,
                     last_heartbeat: last_heartbeat,
                     leader_id: leader_id,
                 }

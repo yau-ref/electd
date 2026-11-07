@@ -3,12 +3,15 @@ use std::fmt::Display;
 use std::time::Instant;
 
 pub enum NodeRaftState {
-    Leader,
+    Leader {
+        term: u32,
+    },
     Candidate {
         term: u32,
         votes_received: usize,
     },
     Follower {
+        term: u32,
         last_heartbeat: Instant,
         leader_id: Option<NodeId>,
     },
@@ -17,6 +20,7 @@ pub enum NodeRaftState {
 impl Default for NodeRaftState {
     fn default() -> Self {
         Self::Follower {
+            term: 0,
             last_heartbeat: Instant::now(),
             leader_id: None,
         }
@@ -26,9 +30,9 @@ impl Default for NodeRaftState {
 impl Display for NodeRaftState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            NodeRaftState::Leader => "LEADER",
-            NodeRaftState::Candidate { .. } => "CANDIDATE",
-            NodeRaftState::Follower { .. } => "FOLLOWER",
+            NodeRaftState::Leader { term } => format!("LEADER#{}", term),
+            NodeRaftState::Candidate { term, .. } => format!("CANDIDATE#{}", term),
+            NodeRaftState::Follower { term, .. } => format!("FOLLOWER#{}", term),
         };
         write!(f, "{}", name)
     }

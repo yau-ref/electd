@@ -110,10 +110,11 @@ impl Raft {
         }
     }
 
-    pub async fn act(&mut self, msgs: EventStream) -> Result<(), std::io::Error> {
+    /// `app_msgs` - a stream of messages from the application.
+    pub async fn act(&mut self, app_msgs: EventStream) -> Result<(), std::io::Error> {
         let ticks = tick_stream().map(|_| Event::Tick);
 
-        let (sender, nd_msgs): (mpsc::Sender<Event>, ReceiverStream<Event>) =
+        let (sender, node_msgs): (mpsc::Sender<Event>, ReceiverStream<Event>) =
             event_stream::<RaftMsg>();
 
         let nd_events = node_events(sender, self.socket.clone());
@@ -122,7 +123,8 @@ impl Raft {
         let nd_events_join_hanlder = tokio::spawn(nd_events);
 
         // todo: select all?
-        let mut events = futures::stream::select(ticks, futures::stream::select(msgs, nd_msgs));
+        let mut events =
+            futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs));
 
         // stm
         let mut state = NodeRaftState::default();

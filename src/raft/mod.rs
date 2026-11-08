@@ -37,6 +37,8 @@ pub struct Raft {
     entries: Entries,
     own_id: NodeId,
     election_timeout: usize,
+    events: EventStream,
+    output: mpsc::Sender<NodeOutput>,
 }
 
 pub enum NodeOutput {
@@ -45,6 +47,7 @@ pub enum NodeOutput {
 }
 
 fn tick_stream() -> IntervalStream {
+    // todo: consider setting interval.set_missed_tick_behavior
     let interval = interval(Duration::from_millis(HEARTBEAT_MILLIS));
     IntervalStream::new(interval)
 }
@@ -150,13 +153,23 @@ pub async fn node_socket(cfg: &conf::ElectdConfig) -> UdpSocket {
 }
 
 impl Raft {
-    pub async fn new(cfg: &crate::conf::ElectdConfig) -> Self {
+    pub async fn new(
+        cfg: &crate::conf::ElectdConfig,
+        app_msgs: EventStream,
+        node_msgs: EventStream,
+        output: mpsc::Sender<NodeOutput>,
+    ) -> Self {
         let nodes = cfg
             .nodes
             .iter()
             .map(|(node_id, _)| node_id.clone()) // todo: reconsider cloning
             .filter(|node_id| **node_id != cfg.id)
             .collect();
+
+        let ticks = tick_stream().map(|_| Event::Tick);
+
+        let events: EventStream =
+            futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs)).boxed();
 
         Raft {
             own_id: cfg.id.clone(),
@@ -167,33 +180,15 @@ impl Raft {
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
+            events: events,
+            output: output,
         }
     }
 
-    /// `app_msgs` - a stream of messages from the application.
-    pub async fn act(
-        &mut self,
-        app_msgs: EventStream,
-        node_msgs: EventStream,
-        output: mpsc::Sender<NodeOutput>,
-    ) -> Result<(), std::io::Error> {
-        // todo: restruct idea:
-        // the node doesn't need to know addresses of other nodes
-        // as well as how to send events to them;
-        // node id + some handle is enough
-
-        let ticks = tick_stream().map(|_| Event::Tick);
-
-        let (sender, node_msgs): (mpsc::Sender<Event>, ReceiverStream<Event>) =
-            event_stream::<Event>();
-
-        // todo: select all?
-        let mut events =
-            futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs));
-
+    pub async fn act(&mut self) -> Result<(), std::io::Error> {
         // stm
         let mut state = NodeRaftState::default();
-        while let Some(event) = events.next().await {
+        while let Some(event) = self.events.next().await {
             if let Event::Msg(_) = event {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
@@ -257,10 +252,16 @@ impl Raft {
 
     // todo: refactor them
     async fn send(self: &Self, node: &NodeId, msg: RaftMsg) {
-        todo!("impl sending to out channel")
+        let payload = NodeOutput::One((node.clone(), msg));
+        // todo: consider using try_send
+        // todo: handle err
+        self.output.send(payload).await;
     }
 
     async fn send_all(self: &Self, msg: RaftMsg) {
-        todo!("impl sending to out channel")
+        let payload = NodeOutput::All(msg);
+        // todo: consider using try_send
+        // // todo: handle err
+        self.output.send(payload).await;
     }
 }

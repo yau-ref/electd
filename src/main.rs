@@ -54,10 +54,10 @@ async fn main() {
 
     let (output_sender, node_output_handler) = node_udp_output(node_socket, &nodes);
 
-    let mut raft = Raft::new(&cfg).await;
+    let mut raft = Raft::new(&cfg, app_msgs.boxed(), node_msgs.boxed(), output_sender).await;
 
     let result = tokio::try_join!(
-        raft.act(app_msgs.boxed(), node_msgs.boxed(), output_sender),
+        raft.act(),
         node_output_handler,
         node_input_handler // start_http_api(&cfg.address, cfg.port, sender)
     );

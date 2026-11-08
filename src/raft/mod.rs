@@ -25,19 +25,23 @@ const ELECTION_TIMEOUT_MIN_MILLIS: usize = 1500; // 150ms in the paper
 const ELECTION_TIMEOUT_MAX_MILLIS: usize = 3000; // 300ms in the paper
 const HEARTBEAT_MILLIS: u64 = 300; // supposed to be /10 of election timeout
 
-struct Node {
-    id: NodeId,
-    addr: SocketAddr,
-    last_seen: Instant,
-    leader: bool,
+pub struct Node {
+    pub id: NodeId,
+    pub addr: SocketAddr,
+    pub last_seen: Instant,
+    pub leader: bool,
 }
 
 pub struct Raft {
-    socket: Arc<UdpSocket>,
-    nodes: Vec<Node>,
+    nodes: Vec<NodeId>,
     entries: Entries,
     own_id: NodeId,
     election_timeout: usize,
+}
+
+pub enum NodeOutput {
+    All(RaftMsg),
+    One((NodeId, RaftMsg)),
 }
 
 fn tick_stream() -> IntervalStream {
@@ -47,22 +51,82 @@ fn tick_stream() -> IntervalStream {
 
 pub type EventStream = BoxStream<'static, Event>;
 
-pub fn event_stream<S: Send>() -> (mpsc::Sender<Event>, ReceiverStream<Event>) {
+pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
     let (sender, receiver) = mpsc::channel(128);
     (sender, ReceiverStream::new(receiver))
 }
 
-async fn node_events(sender: mpsc::Sender<Event>, socket: Arc<UdpSocket>) {
+pub fn node_udp_output(
+    socket: Arc<UdpSocket>,
+    nodes: &Vec<Node>,
+) -> (
+    mpsc::Sender<NodeOutput>,
+    impl Future<Output = Result<(), std::io::Error>>,
+) {
+    let (node_output, node_output_stream) = event_stream::<NodeOutput>();
+    let out_hanlder = handle_node_output(socket, nodes, node_output_stream);
+    (node_output, out_hanlder)
+}
+
+async fn handle_node_output(
+    socket: Arc<UdpSocket>,
+    nodes: &Vec<Node>,
+    mut node_output_stream: ReceiverStream<NodeOutput>,
+) -> Result<(), std::io::Error> {
+    while let Some(out) = node_output_stream.next().await {
+        match out {
+            NodeOutput::All(msg) => {
+                for node in nodes {
+                    send_to_node(&socket, &msg, node).await;
+                }
+            }
+            NodeOutput::One((node_id, msg)) => {
+                match nodes.iter().find(|node| node.id == *node_id) {
+                    Some(node) => send_to_node(&socket, &msg, node).await,
+                    None => error!("Cannot send msg to unknown node {}", node_id),
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn send_to_node(socket: &Arc<UdpSocket>, msg: &RaftMsg, node: &Node) {
+    info!("Sending msg {} to {}", msg, node.addr);
+    socket
+        .send_to(msg.to_string().as_bytes(), node.addr)
+        .await
+        .expect("msg should be sent");
+}
+
+pub fn node_events_stream(
+    socket: Arc<UdpSocket>,
+) -> (
+    ReceiverStream<Event>,
+    impl Future<Output = Result<(), std::io::Error>>,
+) {
+    let (sender, node_msgs) = event_stream::<Event>();
+    let events_future = node_events(sender, socket);
+    (node_msgs, events_future)
+}
+
+async fn node_events(
+    sender: mpsc::Sender<Event>,
+    socket: Arc<UdpSocket>,
+) -> Result<(), std::io::Error> {
     let mut buf: [u8; 4096] = [0; 4096];
+    // todo: consider using tokio_util::sync::CancellationToken to graceful shutdown and error handling
     while let Ok(len) = socket.recv(&mut buf).await {
         let data = String::from_utf8(buf[..len].to_vec()).unwrap();
-        println!("XXX Recv {}", data);
+        // todo: deserialize data and use it as event bellow
         let event: Event = Event::Msg(RaftMsg::VoteResponse {
             term: 0,
             granted: false,
         });
         sender.send(event).await;
     }
+    Ok(())
 }
 
 pub fn parse_node_addr(node_address: &String) -> SocketAddr {
@@ -74,32 +138,28 @@ pub fn parse_node_addr(node_address: &String) -> SocketAddr {
         .unwrap()
 }
 
+pub async fn node_socket(cfg: &conf::ElectdConfig) -> UdpSocket {
+    let this_node_addr = cfg
+        .nodes
+        .get(&cfg.id)
+        .expect("node id should be in the list of nodes");
+
+    let udp = tokio::net::UdpSocket::bind(this_node_addr).await.unwrap();
+    info!("UDP socket bound to {}", udp.local_addr().unwrap());
+    udp
+}
+
 impl Raft {
     pub async fn new(cfg: &crate::conf::ElectdConfig) -> Self {
-        let now = Instant::now();
-        let nodes: Vec<Node> = cfg
+        let nodes = cfg
             .nodes
             .iter()
-            .filter(|(node_id, _)| **node_id != cfg.id)
-            .map(|(node_id, node_address)| Node {
-                id: node_id.clone(),
-                addr: parse_node_addr(node_address),
-                last_seen: now,
-                leader: false,
-            })
+            .map(|(node_id, _)| node_id.clone()) // todo: reconsider cloning
+            .filter(|node_id| **node_id != cfg.id)
             .collect();
-
-        let this_node_addr = cfg
-            .nodes
-            .get(&cfg.id)
-            .expect("node id should be in the list of nodes");
-
-        let udp = tokio::net::UdpSocket::bind(this_node_addr).await.unwrap();
-        info!("UDP socket bound to {}", udp.local_addr().unwrap());
 
         Raft {
             own_id: cfg.id.clone(),
-            socket: Arc::new(udp),
             nodes: nodes,
             entries: Entries {
                 entries: vec!["hi".to_string()],
@@ -111,16 +171,21 @@ impl Raft {
     }
 
     /// `app_msgs` - a stream of messages from the application.
-    pub async fn act(&mut self, app_msgs: EventStream) -> Result<(), std::io::Error> {
+    pub async fn act(
+        &mut self,
+        app_msgs: EventStream,
+        node_msgs: EventStream,
+        output: mpsc::Sender<NodeOutput>,
+    ) -> Result<(), std::io::Error> {
+        // todo: restruct idea:
+        // the node doesn't need to know addresses of other nodes
+        // as well as how to send events to them;
+        // node id + some handle is enough
+
         let ticks = tick_stream().map(|_| Event::Tick);
 
         let (sender, node_msgs): (mpsc::Sender<Event>, ReceiverStream<Event>) =
-            event_stream::<RaftMsg>();
-
-        let nd_events = node_events(sender, self.socket.clone());
-        // todo: make proper join and error handling - if this or the main processing loop
-        // crashes both of them should be gracefully shutdown
-        let nd_events_join_hanlder = tokio::spawn(nd_events);
+            event_stream::<Event>();
 
         // todo: select all?
         let mut events =
@@ -155,9 +220,7 @@ impl Raft {
         }
 
         // todo: add proper error handling and join
-        nd_events_join_hanlder
-            .await
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))
+        Ok(())
     }
 
     fn become_follower(
@@ -193,27 +256,11 @@ impl Raft {
     }
 
     // todo: refactor them
-    async fn send_one(self: &Self, node: &Node, msg: RaftMsg) {
-        let msg_text = format!("{}", msg);
-        info!("Sending msg {} to {}", msg_text, node.addr);
-        self.socket
-            .send_to(msg_text.as_bytes(), node.addr)
-            .await
-            .expect("msg should be sent");
+    async fn send(self: &Self, node: &NodeId, msg: RaftMsg) {
+        todo!("impl sending to out channel")
     }
 
-    async fn send(self: &Self, nodes: &Vec<Node>, msg: RaftMsg) {
-        let msg_text = format!("{}", msg);
-        for node in nodes {
-            info!("Sending msg {} to {}", msg_text, node.addr);
-            self.socket
-                .send_to(msg_text.as_bytes(), node.addr)
-                .await
-                .expect("msg should be sent");
-        }
-    }
-
-    fn node(self: &Self, node_id: &NodeId) -> Option<&Node> {
-        self.nodes.iter().find(|node| node.id == *node_id)
+    async fn send_all(self: &Self, msg: RaftMsg) {
+        todo!("impl sending to out channel")
     }
 }

@@ -15,13 +15,10 @@ impl Raft {
                     None if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
                         info!("No leader for too long, starting election");
                         let new_term = term + 1;
-                        self.send(
-                            &self.nodes,
-                            RaftMsg::VoteRequest {
-                                term: new_term,
-                                candidate_id: self.own_id.clone(),
-                            },
-                        )
+                        self.send_all(RaftMsg::VoteRequest {
+                            term: new_term,
+                            candidate_id: self.own_id.clone(),
+                        })
                         .await;
                         self.become_candidate(new_term, 1, Instant::now()) // 1 to count self
                     }
@@ -43,16 +40,14 @@ impl Raft {
 
                     let agreed = term_is_okay && no_contradicting_vote;
 
-                    if let Some(node) = self.node(&candidate_id) {
-                        self.send_one(
-                            node,
-                            RaftMsg::VoteResponse {
-                                term: suggested_term,
-                                granted: agreed,
-                            },
-                        )
-                        .await;
-                    }
+                    self.send(
+                        &candidate_id,
+                        RaftMsg::VoteResponse {
+                            term: suggested_term,
+                            granted: agreed,
+                        },
+                    )
+                    .await;
 
                     let new_voted_for = if !agreed {
                         voted_for

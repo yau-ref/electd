@@ -12,7 +12,7 @@ impl Raft {
                     commit_index: 0,
                     entries: self.entries.entries.clone(), // do not send all entries
                 };
-                self.send(&self.nodes, append_request).await;
+                self.send_all(append_request).await;
                 NodeRaftState::Leader { term }
             }
             Event::Msg(_) => self.become_leader(term),

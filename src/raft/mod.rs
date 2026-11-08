@@ -125,13 +125,9 @@ async fn node_events(
     let mut buf: [u8; 4096] = [0; 4096];
     // todo: consider using tokio_util::sync::CancellationToken to graceful shutdown and error handling
     while let Ok(len) = socket.recv(&mut buf).await {
-        let data = String::from_utf8(buf[..len].to_vec()).unwrap();
-        // todo: deserialize data and use it as event bellow
-        let event: Event = Event::Msg(RaftMsg::VoteResponse {
-            term: 0,
-            granted: false,
-        });
-        sender.send(event).await;
+        // todo: err handle
+        let msg: RaftMsg = serde_json::from_slice(&buf[..len]).unwrap();
+        sender.send(Event::Msg(msg)).await;
     }
     Ok(())
 }

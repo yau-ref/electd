@@ -1,6 +1,7 @@
 mod candidate;
 mod follower;
 mod leader;
+use serde_json;
 
 use crate::stm::NodeRaftState::{self, Leader};
 use crate::types::Event::Tick;
@@ -9,6 +10,7 @@ use futures::FutureExt;
 use futures::{Stream, StreamExt, stream::BoxStream};
 use log::{error, info};
 use rand::{self, RngExt};
+use serde::Serialize;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
@@ -97,8 +99,10 @@ async fn handle_node_output(
 
 async fn send_to_node(socket: &Arc<UdpSocket>, msg: &RaftMsg, node: &Node) {
     info!("Sending msg {} to {}", msg, node.addr);
+    // todo: handle err
+    let bytes = serde_json::to_vec(msg).unwrap();
     socket
-        .send_to(msg.to_string().as_bytes(), node.addr)
+        .send_to(bytes.as_slice(), node.addr)
         .await
         .expect("msg should be sent");
 }

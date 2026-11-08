@@ -1,4 +1,6 @@
 use std::fmt::Display;
+
+use serde::{Deserialize, Serialize};
 pub type Term = u32;
 pub type Entry = String;
 pub type NodeId = String;
@@ -9,7 +11,7 @@ pub enum Event {
     Msg(RaftMsg),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum RaftMsg {
     VoteRequest {
         candidate_id: NodeId,

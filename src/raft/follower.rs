@@ -58,7 +58,7 @@ impl Raft {
                     self.become_follower(term, last_heartbeat, leader_id, new_voted_for)
                 }
                 RaftMsg::AppendRequest {
-                    leader_id: from_id,
+                    leader_id: _,
                     term,
                     prev_log_index,
                     prev_log_term,

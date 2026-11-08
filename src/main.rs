@@ -47,8 +47,6 @@ async fn main() {
         .map(|(node_id, node_address)| Node {
             id: node_id.clone(),
             addr: parse_node_addr(node_address),
-            last_seen: Instant::now(),
-            leader: false,
         })
         .collect();
 

@@ -3,14 +3,11 @@ mod follower;
 mod leader;
 use serde_json;
 
-use crate::stm::NodeRaftState::{self, Leader};
-use crate::types::Event::Tick;
+use crate::stm::NodeRaftState;
 use crate::{conf, types::*};
-use futures::FutureExt;
-use futures::{Stream, StreamExt, stream::BoxStream};
+use futures::{StreamExt, stream::BoxStream};
 use log::{error, info};
-use rand::{self, RngExt};
-use serde::Serialize;
+use rand;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
@@ -30,8 +27,6 @@ const HEARTBEAT_MILLIS: u64 = 300; // supposed to be /10 of election timeout
 pub struct Node {
     pub id: NodeId,
     pub addr: SocketAddr,
-    pub last_seen: Instant,
-    pub leader: bool,
 }
 
 pub struct Raft {

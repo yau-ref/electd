@@ -68,7 +68,7 @@ impl Raft {
                     info!("Got append!");
                     self.become_follower(term, Instant::now(), leader_id, voted_for)
                 }
-                _ => todo!(),
+                _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),
             },
         }
     }

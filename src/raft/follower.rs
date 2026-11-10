@@ -12,7 +12,10 @@ impl Raft {
         match event {
             Event::Tick => {
                 match leader_id {
-                    _ if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
+                    _ if last_heartbeat.elapsed()
+                    // todo: don't like this casting
+                        > Duration::from_millis(self.election_timeout as u64) =>
+                    {
                         let new_term = term + 1;
                         info!(
                             "No leader for too long, starting election, term = {}",

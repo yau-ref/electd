@@ -66,7 +66,7 @@ impl Raft {
                     entries,
                 } => {
                     info!("Got append!");
-                    if leader_id.is_some_and(|leader| leader == sender) {
+                    if leader_id.as_ref() == Some(&sender) {
                         self.send(
                             &sender,
                             RaftMsg::AppendResponse {

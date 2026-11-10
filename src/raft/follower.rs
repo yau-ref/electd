@@ -13,8 +13,11 @@ impl Raft {
             Event::Tick => {
                 match leader_id {
                     _ if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
-                        info!("No leader for too long, starting election");
                         let new_term = term + 1;
+                        info!(
+                            "No leader for too long, starting election, term = {}",
+                            new_term
+                        );
                         self.send_all(RaftMsg::VoteRequest {
                             term: new_term,
                             candidate_id: self.own_id.clone(),
@@ -66,20 +69,13 @@ impl Raft {
                     entries,
                 } => {
                     let (leader_id, term, voted_for) = if suggested_term > term {
-                        info!("Election finished, leader is {:?}", &sender);
+                        info!("Got new leader = {:?}, term = {}", &sender, suggested_term);
                         (Some(sender.clone()), suggested_term, None)
                     } else {
                         (leader_id, term, voted_for)
                     };
 
                     let accepted = suggested_term == term && leader_id.as_ref() == Some(&sender);
-                    println!(
-                        "XXXA {} - {} - {}",
-                        suggested_term,
-                        term,
-                        suggested_term == term
-                    );
-                    println!("XXXB {:?} {:?}", leader_id.as_ref(), Some(&sender));
 
                     self.send(
                         &sender,

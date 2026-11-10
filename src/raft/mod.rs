@@ -54,6 +54,8 @@ fn tick_stream() -> IntervalStream {
 pub type EventStream = BoxStream<'static, Event>;
 
 pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
+    // todo: replace magic number
+    // todo: handle what happens when its empty
     let (sender, receiver) = mpsc::channel(128);
     (sender, ReceiverStream::new(receiver))
 }

@@ -210,7 +210,14 @@ impl Raft {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
             state = match state {
-                NodeRaftState::Leader { term } => self.act_leader(term, event).await,
+                NodeRaftState::Leader { term } => {
+                    let (new_state, outputs) = self.act_leader(term, event);
+                    for out in outputs {
+                        // todo: handle err
+                        self.output.send(out).await;
+                    }
+                    new_state
+                }
                 NodeRaftState::Candidate {
                     term,
                     votes_received,

@@ -51,10 +51,9 @@ mod tests {
     use std::time::Instant;
 
     use crate::raft::test_utils::test_raft;
-    use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::NodeRaftState;
-    use crate::types::{Event, RaftMsg};
-    use futures::StreamExt;
+    use crate::types::Event;
+    use crate::types::RaftMsg;
 
     #[tokio::test]
     async fn granted_vote_makes_candidate_leader() {

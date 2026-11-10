@@ -104,3 +104,5 @@ impl Raft {
         }
     }
 }
+
+// todo: add tests here, consider how to handle Instant

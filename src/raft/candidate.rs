@@ -1,7 +1,7 @@
 use super::*;
 
 impl Raft {
-    pub(super) async fn act_candidate(
+    pub(super) fn act_candidate(
         &mut self,
         term: Term,
         votes_received: usize,
@@ -51,17 +51,15 @@ mod tests {
     async fn granted_vote_makes_candidate_leader() {
         let term = 0;
         let (mut raft, _) = test_raft(2);
-        let new_state = raft
-            .act_candidate(
+        let new_state = raft.act_candidate(
+            term,
+            1,
+            Instant::now(),
+            Event::Msg(RaftMsg::VoteResponse {
                 term,
-                1,
-                Instant::now(),
-                Event::Msg(RaftMsg::VoteResponse {
-                    term,
-                    granted: true,
-                }),
-            )
-            .await;
+                granted: true,
+            }),
+        );
 
         assert_eq!(new_state, NodeRaftState::Leader { term });
     }
@@ -71,17 +69,15 @@ mod tests {
         let term = 0;
         let (mut raft, _) = test_raft(2);
 
-        let new_state = raft
-            .act_candidate(
+        let new_state = raft.act_candidate(
+            term,
+            1,
+            Instant::now(),
+            Event::Msg(RaftMsg::VoteResponse {
                 term,
-                1,
-                Instant::now(),
-                Event::Msg(RaftMsg::VoteResponse {
-                    term,
-                    granted: false,
-                }),
-            )
-            .await;
+                granted: false,
+            }),
+        );
 
         assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
     }
@@ -92,30 +88,26 @@ mod tests {
         let (mut raft, _) = test_raft(5);
         let election_started = Instant::now();
 
-        let new_state = raft
-            .act_candidate(
+        let new_state = raft.act_candidate(
+            term,
+            2,
+            election_started,
+            Event::Msg(RaftMsg::VoteResponse {
                 term,
-                2,
-                election_started,
-                Event::Msg(RaftMsg::VoteResponse {
-                    term,
-                    granted: true,
-                }),
-            )
-            .await;
+                granted: true,
+            }),
+        );
         assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
 
-        let new_state = raft
-            .act_candidate(
+        let new_state = raft.act_candidate(
+            term,
+            3,
+            election_started,
+            Event::Msg(RaftMsg::VoteResponse {
                 term,
-                3,
-                election_started,
-                Event::Msg(RaftMsg::VoteResponse {
-                    term,
-                    granted: true,
-                }),
-            )
-            .await;
+                granted: true,
+            }),
+        );
         assert_eq!(new_state, NodeRaftState::Leader { term });
     }
 }

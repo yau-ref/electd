@@ -215,10 +215,7 @@ impl Raft {
                     term,
                     votes_received,
                     election_started,
-                } => {
-                    self.act_candidate(term, votes_received, election_started, event)
-                        .await
-                }
+                } => self.act_candidate(term, votes_received, election_started, event),
                 NodeRaftState::Follower {
                     term,
                     last_heartbeat,

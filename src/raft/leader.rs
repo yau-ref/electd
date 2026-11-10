@@ -24,7 +24,24 @@ impl Raft {
             Event::Msg(_) => (self.become_leader(term), vec![]),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
-                (self.become_leader(term), vec![])
+                match cmd {
+                    AppCommand::Put { key, value } => {
+                        let append = RaftMsg::AppendRequest {
+                            leader_id: self.own_id.clone(),
+                            term,
+                            prev_log_index: 0,
+                            prev_log_term: 0,
+                            commit_index: 0,
+                            entries: vec![Entry::Set {
+                                term: term,
+                                key: key,
+                                value: value,
+                            }],
+                        };
+                        let append = NodeOutput::All(append);
+                        (self.become_leader(term), vec![append])
+                    }
+                }
             }
         }
     }

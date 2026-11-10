@@ -7,10 +7,13 @@ impl Raft {
         votes_received: usize,
         election_started: Instant,
         event: Event,
-    ) -> NodeRaftState {
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         if election_started.elapsed() > Duration::from_millis(3000) {
             info!("Restarting elections as timeout reached!");
-            return self.become_follower(term, Instant::now(), None, None);
+            return (
+                self.become_follower(term, Instant::now(), None, None),
+                vec![],
+            );
         }
 
         match event {
@@ -23,16 +26,22 @@ impl Raft {
                 let total_votes = votes_received + 1;
                 if total_votes > (self.nodes.len() + 1) / 2 {
                     info!("Yaaay, I'm a leader now");
-                    NodeRaftState::Leader { term }
+                    (self.become_leader(term), vec![])
                 } else {
                     info!(
                         "Got {} votes, which is not enough, waiting for more",
                         total_votes
                     );
-                    self.become_candidate(term, total_votes, election_started)
+                    (
+                        self.become_candidate(term, total_votes, election_started),
+                        vec![],
+                    )
                 }
             }
-            _ => self.become_candidate(term, votes_received, election_started),
+            _ => (
+                self.become_candidate(term, votes_received, election_started),
+                vec![],
+            ),
         }
     }
 }
@@ -51,7 +60,7 @@ mod tests {
     async fn granted_vote_makes_candidate_leader() {
         let term = 0;
         let (mut raft, _) = test_raft(2);
-        let new_state = raft.act_candidate(
+        let (new_state, _) = raft.act_candidate(
             term,
             1,
             Instant::now(),
@@ -69,7 +78,7 @@ mod tests {
         let term = 0;
         let (mut raft, _) = test_raft(2);
 
-        let new_state = raft.act_candidate(
+        let (new_state, _) = raft.act_candidate(
             term,
             1,
             Instant::now(),
@@ -88,7 +97,7 @@ mod tests {
         let (mut raft, _) = test_raft(5);
         let election_started = Instant::now();
 
-        let new_state = raft.act_candidate(
+        let (new_state, _) = raft.act_candidate(
             term,
             2,
             election_started,
@@ -99,7 +108,7 @@ mod tests {
         );
         assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
 
-        let new_state = raft.act_candidate(
+        let (new_state, _) = raft.act_candidate(
             term,
             3,
             election_started,

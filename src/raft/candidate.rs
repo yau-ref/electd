@@ -41,6 +41,7 @@ impl Raft {
 mod tests {
     use std::time::Instant;
 
+    use crate::raft::test_utils::test_raft;
     use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::NodeRaftState;
     use crate::types::{Event, RaftMsg};
@@ -48,19 +49,8 @@ mod tests {
 
     #[tokio::test]
     async fn granted_vote_makes_candidate_leader() {
-        let (_, app_msgs) = event_stream::<Event>();
-        let (_, node_msgs) = event_stream::<Event>();
-        let (output_sender, _) = event_stream::<NodeOutput>();
-
         let term = 0;
-        let mut raft = Raft::new_simple(
-            "node0".to_string(),
-            vec!["node1".to_string(), "node2".to_string()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            output_sender,
-        );
-
+        let (mut raft, _) = test_raft(2);
         let new_state = raft
             .act_candidate(
                 term,
@@ -78,18 +68,8 @@ mod tests {
 
     #[tokio::test]
     async fn denied_vote_keeps_candidate_as_candidate() {
-        let (_, app_msgs) = event_stream::<Event>();
-        let (_, node_msgs) = event_stream::<Event>();
-        let (output_sender, _) = event_stream::<NodeOutput>();
-
         let term = 0;
-        let mut raft = Raft::new_simple(
-            "node0".to_string(),
-            vec!["node1".to_string(), "node2".to_string()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            output_sender,
-        );
+        let (mut raft, _) = test_raft(2);
 
         let new_state = raft
             .act_candidate(
@@ -108,24 +88,8 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_becomes_leader_only_after_majority_of_affirmative_votes() {
-        let (_, app_msgs) = event_stream::<Event>();
-        let (_, node_msgs) = event_stream::<Event>();
-        let (output_sender, _) = event_stream::<NodeOutput>();
-
         let term = 0;
-        let mut raft = Raft::new_simple(
-            "node0".to_string(),
-            vec![
-                "node1".to_string(),
-                "node2".to_string(),
-                "node3".to_string(),
-                "node4".to_string(),
-                "node5".to_string(),
-            ],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            output_sender,
-        );
+        let (mut raft, _) = test_raft(5);
         let election_started = Instant::now();
 
         let new_state = raft

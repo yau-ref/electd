@@ -2,6 +2,8 @@ mod candidate;
 mod follower;
 mod leader;
 use serde_json;
+#[cfg(test)]
+mod test_utils;
 
 use crate::stm::NodeRaftState;
 use crate::{conf, types::*};

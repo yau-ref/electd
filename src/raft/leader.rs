@@ -30,6 +30,7 @@ impl Raft {
 
 #[cfg(test)]
 mod tests {
+    use crate::raft::test_utils::test_raft;
     use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::NodeRaftState;
     use crate::types::{Event, RaftMsg};
@@ -40,21 +41,8 @@ mod tests {
 
     #[tokio::test]
     async fn leader_on_tick_sends_heartbeat() {
-        let (_, app_msgs) = event_stream::<Event>();
-        let (_, node_msgs) = event_stream::<Event>();
-        let (output_sender, mut output) = event_stream::<NodeOutput>();
-
-        let node_id = "node0".to_string();
         let term = 0;
-
-        let mut raft = Raft::new_simple(
-            node_id.clone(),
-            vec!["node1".to_string(), "node2".to_string()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            output_sender,
-        );
-
+        let (mut raft, mut output) = test_raft(2);
         let new_state = raft.act_leader(0, Event::Tick).await;
         let expected_state = NodeRaftState::Leader { term: term };
         // stay in leader state
@@ -70,7 +58,7 @@ mod tests {
                 leader_id,
                 term: message_term,
                 ..
-            }) if leader_id == node_id && message_term == term
+            }) if leader_id == "node0" && message_term == term
         ))
     }
 }

@@ -1,14 +1,14 @@
 use super::*;
 
 impl Raft {
-    pub(super) async fn act_follower(
-        &mut self,
+    pub(super) fn act_follower(
+        &self,
         term: Term,
         last_heartbeat: Instant,
         leader_id: Option<NodeId>,
         voted_for: Option<(Term, NodeId)>,
         event: Event,
-    ) -> NodeRaftState {
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
             Event::Tick => {
                 match leader_id {
@@ -21,14 +21,18 @@ impl Raft {
                             "No leader for too long, starting election, term = {}",
                             new_term
                         );
-                        self.send_all(RaftMsg::VoteRequest {
-                            term: new_term,
-                            candidate_id: self.own_id.clone(),
-                        })
-                        .await;
-                        self.become_candidate(new_term, 1, Instant::now()) // 1 to count self
+                        (
+                            self.become_candidate(new_term, 1, Instant::now()), // 1 to count self
+                            vec![NodeOutput::All(RaftMsg::VoteRequest {
+                                term: new_term,
+                                candidate_id: self.own_id.clone(),
+                            })],
+                        )
                     }
-                    _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                    _ => (
+                        self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                        vec![],
+                    ),
                 }
             }
             Event::Msg(msg) => match msg {
@@ -46,14 +50,14 @@ impl Raft {
 
                     let agreed = term_is_okay && no_contradicting_vote;
 
-                    self.send(
-                        &candidate_id,
+                    // clone, as candidate_id is moved into new_voted_for below
+                    let response = NodeOutput::One((
+                        candidate_id.clone(),
                         RaftMsg::VoteResponse {
                             term: suggested_term,
                             granted: agreed,
                         },
-                    )
-                    .await;
+                    ));
 
                     let new_voted_for = if !agreed {
                         voted_for
@@ -61,7 +65,10 @@ impl Raft {
                         Some((suggested_term, candidate_id))
                     };
 
-                    self.become_follower(term, Instant::now(), leader_id, new_voted_for)
+                    (
+                        self.become_follower(term, Instant::now(), leader_id, new_voted_for),
+                        vec![response],
+                    )
                 }
                 RaftMsg::AppendRequest {
                     leader_id: sender,
@@ -80,26 +87,34 @@ impl Raft {
 
                     let accepted = suggested_term == term && leader_id.as_ref() == Some(&sender);
 
-                    self.send(
-                        &sender,
+                    let response = NodeOutput::One((
+                        sender,
                         RaftMsg::AppendResponse {
                             term: suggested_term,
                             accepted,
                         },
-                    )
-                    .await;
+                    ));
                     let last_heartbeat = if accepted {
                         Instant::now()
                     } else {
                         last_heartbeat
                     };
-                    self.become_follower(term, last_heartbeat, leader_id, voted_for)
+                    (
+                        self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                        vec![response],
+                    )
                 }
-                _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                _ => (
+                    self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                    vec![],
+                ),
             },
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
-                self.become_follower(term, last_heartbeat, leader_id, voted_for)
+                (
+                    self.become_follower(term, last_heartbeat, leader_id, voted_for),
+                    vec![],
+                )
             }
         }
     }

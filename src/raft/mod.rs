@@ -211,11 +211,8 @@ impl Raft {
             }
             state = match state {
                 NodeRaftState::Leader { term } => {
-                    let (new_state, outputs) = self.act_leader(term, event);
-                    for out in outputs {
-                        // todo: handle err
-                        self.output.send(out).await;
-                    }
+                    let (new_state, output) = self.act_leader(term, event);
+                    self.send_output(output).await;
                     new_state
                 }
                 NodeRaftState::Candidate {
@@ -229,8 +226,10 @@ impl Raft {
                     leader_id,
                     voted_for,
                 } => {
-                    self.act_follower(term, last_heartbeat, leader_id, voted_for, event)
-                        .await
+                    let (new_state, outputs) =
+                        self.act_follower(term, last_heartbeat, leader_id, voted_for, event);
+                    self.send_output(outputs).await;
+                    new_state
                 }
             }
         }
@@ -271,18 +270,11 @@ impl Raft {
         NodeRaftState::Leader { term: term }
     }
 
-    // todo: refactor them
-    async fn send(self: &Self, node: &NodeId, msg: RaftMsg) {
-        let payload = NodeOutput::One((node.clone(), msg));
-        // todo: consider using try_send
-        // todo: handle err
-        self.output.send(payload).await;
-    }
-
-    async fn send_all(self: &Self, msg: RaftMsg) {
-        let payload = NodeOutput::All(msg);
-        // todo: consider using try_send
-        // // todo: handle err
-        self.output.send(payload).await;
+    async fn send_output(self: &Self, output: Vec<NodeOutput>) {
+        for out in output {
+            // todo: consider using try_send
+            // todo: handle err
+            self.output.send(out).await;
+        }
     }
 }

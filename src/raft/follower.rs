@@ -87,6 +87,11 @@ impl Raft {
 
                     let accepted = suggested_term == term && leader_id.as_ref() == Some(&sender);
 
+                    info!("Got new entries: ");
+                    for entry in entries {
+                        info!("Entry = {:?}", entry);
+                    }
+
                     let response = NodeOutput::One((
                         sender,
                         RaftMsg::AppendResponse {

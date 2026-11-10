@@ -30,8 +30,6 @@ impl Raft {
 
 #[cfg(test)]
 mod tests {
-    use std::debug_assert_matches;
-
     use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::NodeRaftState;
     use crate::types::{Event, RaftMsg};
@@ -41,7 +39,7 @@ mod tests {
     const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
     #[tokio::test]
-    async fn base_test() {
+    async fn leader_on_tick_sends_heartbeat() {
         let (_, app_msgs) = event_stream::<Event>();
         let (_, node_msgs) = event_stream::<Event>();
         let (output_sender, mut output) = event_stream::<NodeOutput>();
@@ -57,24 +55,22 @@ mod tests {
             output_sender,
         );
 
-        // on tick Leader should
-        let res = raft.act_leader(0, Event::Tick).await;
+        let new_state = raft.act_leader(0, Event::Tick).await;
         let expected_state = NodeRaftState::Leader { term: term };
         // stay in leader state
-        debug_assert_eq!(res, expected_state);
-        //send healthcheck to others
-        //
+        assert_eq!(new_state, expected_state);
+        // send heartbeat to others
         let out = tokio::time::timeout(CHECK_TIMEOUT, output.next())
             .await
-            .expect("timed out waiting for healthcheck output")
+            .expect("timed out waiting for heartbeat output")
             .unwrap();
-        debug_assert_matches!(
+        assert!(matches!(
             out,
             NodeOutput::All(RaftMsg::AppendRequest {
                 leader_id,
                 term: message_term,
                 ..
             }) if leader_id == node_id && message_term == term
-        )
+        ))
     }
 }

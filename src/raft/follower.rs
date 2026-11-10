@@ -58,7 +58,7 @@ impl Raft {
                     self.become_follower(term, last_heartbeat, leader_id, new_voted_for)
                 }
                 RaftMsg::AppendRequest {
-                    leader_id: _,
+                    leader_id: sender,
                     term,
                     prev_log_index,
                     prev_log_term,
@@ -66,6 +66,16 @@ impl Raft {
                     entries,
                 } => {
                     info!("Got append!");
+                    if leader_id.is_some_and(|leader| leader == sender) {
+                        self.send(
+                            &sender,
+                            RaftMsg::AppendResponse {
+                                term,
+                                accepted: true,
+                            },
+                        )
+                        .await;
+                    }
                     self.become_follower(term, Instant::now(), leader_id, voted_for)
                 }
                 _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),

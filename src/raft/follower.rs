@@ -12,7 +12,7 @@ impl Raft {
         match event {
             Event::Tick => {
                 match leader_id {
-                    None if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
+                    _ if last_heartbeat.elapsed() > Duration::from_millis(3000) => {
                         info!("No leader for too long, starting election");
                         let new_term = term + 1;
                         self.send_all(RaftMsg::VoteRequest {
@@ -55,28 +55,46 @@ impl Raft {
                         Some((suggested_term, candidate_id))
                     };
 
-                    self.become_follower(term, last_heartbeat, leader_id, new_voted_for)
+                    self.become_follower(term, Instant::now(), leader_id, new_voted_for)
                 }
                 RaftMsg::AppendRequest {
                     leader_id: sender,
-                    term,
+                    term: suggested_term,
                     prev_log_index,
                     prev_log_term,
                     commit_index,
                     entries,
                 } => {
-                    info!("Got append!");
-                    if leader_id.as_ref() == Some(&sender) {
-                        self.send(
-                            &sender,
-                            RaftMsg::AppendResponse {
-                                term,
-                                accepted: true,
-                            },
-                        )
-                        .await;
-                    }
-                    self.become_follower(term, Instant::now(), leader_id, voted_for)
+                    let (leader_id, term, voted_for) = if suggested_term > term {
+                        info!("Election finished, leader is {:?}", &sender);
+                        (Some(sender.clone()), suggested_term, None)
+                    } else {
+                        (leader_id, term, voted_for)
+                    };
+
+                    let accepted = suggested_term == term && leader_id.as_ref() == Some(&sender);
+                    println!(
+                        "XXXA {} - {} - {}",
+                        suggested_term,
+                        term,
+                        suggested_term == term
+                    );
+                    println!("XXXB {:?} {:?}", leader_id.as_ref(), Some(&sender));
+
+                    self.send(
+                        &sender,
+                        RaftMsg::AppendResponse {
+                            term: suggested_term,
+                            accepted,
+                        },
+                    )
+                    .await;
+                    let last_heartbeat = if accepted {
+                        Instant::now()
+                    } else {
+                        last_heartbeat
+                    };
+                    self.become_follower(term, last_heartbeat, leader_id, voted_for)
                 }
                 _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),
             },

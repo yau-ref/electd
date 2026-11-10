@@ -1,19 +1,12 @@
-mod api;
-mod conf;
-mod logger;
-mod raft;
-mod stm;
-mod types;
-
 use std::sync::Arc;
 
-use crate::conf::ElectdConfig;
-use crate::logger::init_logger;
-use crate::raft::{
+use config::Config;
+use electd::conf::ElectdConfig;
+use electd::logger::init_logger;
+use electd::raft::{
     Node, Raft, event_stream, node_events_stream, node_socket, node_udp_output, parse_node_addr,
 };
-use crate::types::Event;
-use config::Config;
+use electd::types::Event;
 use futures::StreamExt;
 use log::info;
 use tokio;

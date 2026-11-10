@@ -39,6 +39,7 @@ pub struct Raft {
     output: mpsc::Sender<NodeOutput>,
 }
 
+#[derive(Debug)]
 pub enum NodeOutput {
     All(RaftMsg),
     One((NodeId, RaftMsg)),
@@ -175,6 +176,24 @@ impl Raft {
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
             events: events,
+            output: output,
+        }
+    }
+
+    // todo: this is for tests only
+    pub fn new_simple(
+        node_id: String,
+        nodes: Vec<String>,
+        app_msgs: EventStream,
+        node_msgs: EventStream,
+        output: mpsc::Sender<NodeOutput>,
+    ) -> Raft {
+        Raft {
+            own_id: node_id,
+            nodes: nodes,
+            entries: Entries { entries: vec![] },
+            election_timeout: 1000,
+            events: futures::stream::select(app_msgs, node_msgs).boxed(),
             output: output,
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 
 impl Raft {
-    pub(super) async fn act_leader(&mut self, term: Term, event: Event) -> NodeRaftState {
+    pub async fn act_leader(&mut self, term: Term, event: Event) -> NodeRaftState {
         match event {
             Event::Tick => {
                 let append_request = RaftMsg::AppendRequest {

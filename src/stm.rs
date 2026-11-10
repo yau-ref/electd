@@ -4,6 +4,7 @@ use std::time::Instant;
 
 type Term = u32;
 
+#[derive(Debug, PartialEq)]
 pub enum NodeRaftState {
     Leader {
         term: Term,

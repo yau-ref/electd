@@ -2,13 +2,13 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 pub type Term = u32;
-pub type Entry = String;
 pub type NodeId = String;
 
 #[derive(Debug)]
 pub enum Event {
     Tick,
     Msg(RaftMsg),
+    Command(AppCommand),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +33,23 @@ pub enum RaftMsg {
     AppendResponse {
         term: Term,
         accepted: bool,
+    },
+}
+
+#[derive(Debug)]
+pub enum AppCommand {
+    // Commands to append value to the log
+    Put { key: String, value: String },
+}
+// need command index
+// also need last committed index
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Entry {
+    Set {
+        term: Term,
+        key: String,
+        value: String,
     },
 }
 

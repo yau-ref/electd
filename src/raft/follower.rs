@@ -70,6 +70,10 @@ impl Raft {
                 }
                 _ => self.become_follower(term, last_heartbeat, leader_id, voted_for),
             },
+            Event::Command(cmd) => {
+                info!("Received cmd {:?}", cmd);
+                self.become_follower(term, last_heartbeat, leader_id, voted_for)
+            }
         }
     }
 }

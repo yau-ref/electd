@@ -16,6 +16,10 @@ impl Raft {
                 NodeRaftState::Leader { term }
             }
             Event::Msg(_) => self.become_leader(term),
+            Event::Command(cmd) => {
+                info!("Received cmd {:?}", cmd);
+                self.become_leader(term)
+            }
         }
     }
 }

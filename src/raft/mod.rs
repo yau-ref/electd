@@ -170,9 +170,7 @@ impl Raft {
         Raft {
             own_id: cfg.id.clone(),
             nodes: nodes,
-            entries: Entries {
-                entries: vec!["hi".to_string()],
-            },
+            entries: Entries { entries: vec![] },
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),

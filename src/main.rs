@@ -6,7 +6,6 @@ mod stm;
 mod types;
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::conf::ElectdConfig;
 use crate::logger::init_logger;

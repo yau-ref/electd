@@ -31,6 +31,7 @@ pub struct Node {
 
 pub struct Raft {
     nodes: Vec<NodeId>,
+    // todo: might need mutex here
     entries: Entries,
     own_id: NodeId,
     election_timeout: usize,

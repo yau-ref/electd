@@ -15,6 +15,10 @@ impl Raft {
                 self.send_all(append_request).await;
                 NodeRaftState::Leader { term }
             }
+            Event::Msg(msg @ RaftMsg::AppendResponse { .. }) => {
+                info!("Received AppendResponse {:?}", msg);
+                self.become_leader(term)
+            }
             Event::Msg(_) => self.become_leader(term),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);

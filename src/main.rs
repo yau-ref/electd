@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use config::Config;
+use electd::api::http::start_http_api;
 use electd::conf::ElectdConfig;
 use electd::logger::init_logger;
 use electd::raft::{
@@ -46,10 +47,13 @@ async fn main() {
 
     let mut raft = Raft::new(&cfg, app_msgs.boxed(), node_msgs.boxed(), output_sender).await;
 
-    let result = tokio::try_join!(
-        raft.act(),
-        node_output_handler,
-        node_input_handler // start_http_api(&cfg.address, cfg.port, sender)
-    );
+    let result = tokio::try_join!(raft.act(), node_output_handler, node_input_handler, async {
+        if cfg.id == "node0" {
+            start_http_api(&cfg.address, cfg.port, app_sender).await
+        } else {
+            Ok(())
+        }
+    },);
+
     result.expect("failed");
 }

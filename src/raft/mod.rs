@@ -128,7 +128,8 @@ async fn node_events(
     while let Ok(len) = socket.recv(&mut buf).await {
         // todo: err handle
         let msg: RaftMsg = serde_json::from_slice(&buf[..len]).unwrap();
-        sender.send(Event::Msg(msg)).await;
+        // todo: err handle
+        let _ = sender.send(Event::Msg(msg)).await;
     }
     Ok(())
 }
@@ -275,7 +276,7 @@ impl Raft {
         for out in output {
             // todo: consider using try_send
             // todo: handle err
-            self.output.send(out).await;
+            let _ = self.output.send(out).await;
         }
     }
 }

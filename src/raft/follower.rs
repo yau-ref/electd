@@ -41,7 +41,7 @@ impl Raft {
                     term: suggested_term,
                     candidate_id,
                 } => {
-                    let term_is_okay = suggested_term > term;
+                    let term_is_okay = suggested_term >= term;
 
                     let no_contradicting_vote =
                         voted_for.clone().map_or(true, |(old_term, candidate)| {
@@ -50,12 +50,13 @@ impl Raft {
                         });
 
                     let agreed = term_is_okay && no_contradicting_vote;
+                    let new_term = term.max(suggested_term);
 
                     // clone, as candidate_id is moved into new_voted_for below
                     let response = NodeOutput::One((
                         candidate_id.clone(),
                         RaftMsg::VoteResponse {
-                            term: suggested_term,
+                            term: new_term,
                             granted: agreed,
                         },
                     ));
@@ -67,7 +68,7 @@ impl Raft {
                     };
 
                     (
-                        self.become_follower(term, now, leader_id, new_voted_for),
+                        self.become_follower(new_term, now, leader_id, new_voted_for),
                         vec![response],
                     )
                 }
@@ -215,7 +216,7 @@ mod tests {
         assert!(matches!(
             out.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
-                term: 0,
+                term: 1,
                 granted: false,
             }))] if recipient == "node1"
         ));

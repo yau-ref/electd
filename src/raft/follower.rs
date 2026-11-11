@@ -123,3 +123,49 @@ impl Raft {
 }
 
 // todo: add tests here, consider how to handle Instant
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crate::raft::NodeOutput;
+    use crate::raft::test_utils::test_raft;
+    use crate::stm::NodeRaftState;
+    use crate::types::{Event, RaftMsg};
+
+    #[test]
+    fn follower_becomes_candidate_after_heartbeat_timeout() {
+        let term = 0;
+        let (raft, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) =
+            raft.act_follower(term, now, Some("node1".to_string()), None, Event::Tick, now);
+
+        assert!(matches!(new_state, NodeRaftState::Follower { .. }));
+        assert!(out.is_empty());
+
+        let last_heartbeat = now - Duration::from_millis(raft.election_timeout as u64 + 1);
+
+        let (new_state, out) = raft.act_follower(
+            term,
+            last_heartbeat,
+            Some("node1".to_string()),
+            None,
+            Event::Tick,
+            now,
+        );
+
+        assert!(matches!(
+            new_state,
+            NodeRaftState::Candidate { term: 1, .. }
+        ));
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::All(RaftMsg::VoteRequest {
+                term: 1,
+                candidate_id,
+            })] if candidate_id == "node0"
+        ));
+    }
+}

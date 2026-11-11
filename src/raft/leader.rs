@@ -1,9 +1,11 @@
+use std::ops::Index;
+
 use super::*;
 
 impl Leader {
     pub(super) fn act<S: LogStorage>(
         self,
-        raft: &Raft<S>,
+        raft: &mut Raft<S>,
         event: Event,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
@@ -17,7 +19,9 @@ impl Leader {
         }
     }
 
-    fn on_tick<S: LogStorage>(self, raft: &Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_tick<S: LogStorage>(self, raft: &mut Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
+        // todo: move this ti fn replicate log
+        // todo: use sent_lengt
         let append_request = RaftMsg::AppendRequest(AppendRequest {
             leader_id: raft.own_id.clone(),
             term: self.term,
@@ -69,8 +73,8 @@ mod tests {
     #[test]
     fn leader_on_tick_sends_heartbeat() {
         let term = 0;
-        let (raft, _) = test_raft(2);
-        let (new_state, out) = Leader { term: 0 }.act(&raft, Event::Tick);
+        let (mut raft, _) = test_raft(2);
+        let (new_state, out) = Leader { term: 0 }.act(&mut raft, Event::Tick);
         let expected_state = NodeRaftState::Leader(Leader { term: term });
         // stay in leader state
         assert_eq!(new_state, expected_state);

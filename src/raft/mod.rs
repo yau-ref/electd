@@ -36,6 +36,7 @@ pub struct Node {
 
 pub struct Raft<S: LogStorage> {
     peers: Vec<NodeId>,
+    sent_length: std::collections::HashMap<NodeId, u64>,
     // todo: might need mutex here
     own_id: NodeId,
     election_timeout: usize,
@@ -180,6 +181,7 @@ impl<S: LogStorage> Raft<S> {
         Raft {
             own_id: cfg.id.clone(),
             peers,
+            sent_length: std::collections::HashMap::new(),
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
@@ -201,6 +203,7 @@ impl<S: LogStorage> Raft<S> {
         Raft {
             own_id: node_id,
             peers,
+            sent_length: std::collections::HashMap::new(),
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),
             output,

@@ -2,11 +2,27 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
-    raft::{NodeOutput, Raft, event_stream},
+    raft::{LogStorage, NodeOutput, Raft, event_stream},
     types::Event,
 };
 
-pub(super) fn test_raft(num_peers: usize) -> (Raft, ReceiverStream<NodeOutput>) {
+pub struct StubLogStorage {}
+
+impl LogStorage for StubLogStorage {
+    fn append(&self, _entry: crate::types::Entry) {}
+
+    fn entry(&self, _index: u64) -> Option<crate::types::Entry> {
+        None
+    }
+
+    fn last_index(&self) -> u64 {
+        0
+    }
+
+    fn truncate(&mut self, _index: u64) {}
+}
+
+pub(super) fn test_raft(num_peers: usize) -> (Raft<StubLogStorage>, ReceiverStream<NodeOutput>) {
     let (_, app_msgs) = event_stream::<Event>();
     let (_, node_msgs) = event_stream::<Event>();
     let (output_sender, output) = event_stream::<NodeOutput>();
@@ -21,6 +37,7 @@ pub(super) fn test_raft(num_peers: usize) -> (Raft, ReceiverStream<NodeOutput>) 
         app_msgs.boxed(),
         node_msgs.boxed(),
         output_sender,
+        StubLogStorage {},
     );
     (raft, output)
 }

@@ -1,9 +1,9 @@
 use super::*;
 
 impl Follower {
-    pub(super) fn act(
+    pub(super) fn act<S: LogStorage>(
         self,
-        raft: &Raft,
+        raft: &Raft<S>,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
@@ -13,7 +13,7 @@ impl Follower {
                 term: suggested_term,
                 candidate_id,
             }) => self.on_vote_request(suggested_term, candidate_id, now),
-            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(req, now),
+            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(req, now, raft),
             Event::Msg(_) => (NodeRaftState::Follower(self), vec![]),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
@@ -22,7 +22,11 @@ impl Follower {
         }
     }
 
-    fn on_tick(self, raft: &Raft, now: Instant) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_tick<S: LogStorage>(
+        self,
+        raft: &Raft<S>,
+        now: Instant,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         // todo: don't like this casting
         if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
             let new_term = self.term + 1;
@@ -98,10 +102,11 @@ impl Follower {
         )
     }
 
-    fn on_append_request(
+    fn on_append_request<S: LogStorage>(
         self,
         req: AppendRequest,
         now: Instant,
+        raft: &Raft<S>,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         let AppendRequest {
             leader_id: sender,
@@ -126,6 +131,7 @@ impl Follower {
 
         info!("Got new entries: ");
         for entry in entries {
+            // raft.entries.entries.push(entry);
             info!("Entry = {:?}", entry);
         }
 

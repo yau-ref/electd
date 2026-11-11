@@ -4,6 +4,7 @@ use config::Config;
 use electd::api::http::start_http_api;
 use electd::conf::ElectdConfig;
 use electd::logger::init_logger;
+use electd::raft::log_storage::MemLogStorage;
 use electd::raft::{
     Node, Raft, event_stream, node_events_stream, node_socket, node_udp_output, parse_node_addr,
 };
@@ -45,7 +46,16 @@ async fn main() {
 
     let (output_sender, node_output_handler) = node_udp_output(node_socket, &nodes);
 
-    let mut raft = Raft::new(&cfg, app_msgs.boxed(), node_msgs.boxed(), output_sender).await;
+    let storage = MemLogStorage {};
+
+    let mut raft = Raft::new(
+        &cfg,
+        app_msgs.boxed(),
+        node_msgs.boxed(),
+        output_sender,
+        storage,
+    )
+    .await;
 
     let result = tokio::try_join!(raft.act(), node_output_handler, node_input_handler, async {
         if cfg.id == "node0" {

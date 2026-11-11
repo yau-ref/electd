@@ -1,7 +1,11 @@
 use super::*;
 
 impl Leader {
-    pub(super) fn act(self, raft: &Raft, event: Event) -> (NodeRaftState, Vec<NodeOutput>) {
+    pub(super) fn act<S: LogStorage>(
+        self,
+        raft: &Raft<S>,
+        event: Event,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
             Event::Tick => self.on_tick(raft),
             Event::Msg(msg @ RaftMsg::AppendResponse { .. }) => {
@@ -13,7 +17,7 @@ impl Leader {
         }
     }
 
-    fn on_tick(self, raft: &Raft) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_tick<S: LogStorage>(self, raft: &Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
         let append_request = RaftMsg::AppendRequest(AppendRequest {
             leader_id: raft.own_id.clone(),
             term: self.term,
@@ -28,7 +32,11 @@ impl Leader {
         )
     }
 
-    fn on_command(self, raft: &Raft, cmd: AppCommand) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_command<S: LogStorage>(
+        self,
+        raft: &Raft<S>,
+        cmd: AppCommand,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         info!("Received cmd {:?}", cmd);
         match cmd {
             AppCommand::Put { key, value } => {

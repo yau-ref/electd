@@ -1,14 +1,17 @@
 mod candidate;
 mod follower;
 mod leader;
+use serde::{Deserialize, Serialize};
 use serde_json;
+pub mod log_storage;
 #[cfg(test)]
 mod test_utils;
 
 use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
-use log::{error, info};
+use log::{Log, error, info};
+use log_storage::LogStorage;
 use rand;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
@@ -31,13 +34,14 @@ pub struct Node {
     pub addr: SocketAddr,
 }
 
-pub struct Raft {
+pub struct Raft<S: LogStorage> {
     nodes: Vec<NodeId>,
     // todo: might need mutex here
     entries: Entries,
     own_id: NodeId,
     election_timeout: usize,
     events: EventStream,
+    log_storage: S,
     output: mpsc::Sender<NodeOutput>,
 }
 
@@ -154,12 +158,13 @@ pub async fn node_socket(cfg: &conf::ElectdConfig) -> UdpSocket {
     udp
 }
 
-impl Raft {
+impl<S: LogStorage> Raft<S> {
     pub async fn new(
         cfg: &crate::conf::ElectdConfig,
         app_msgs: EventStream,
         node_msgs: EventStream,
         output: mpsc::Sender<NodeOutput>,
+        log_storage: S,
     ) -> Self {
         let nodes = cfg
             .nodes
@@ -182,6 +187,7 @@ impl Raft {
             ),
             events: events,
             output: output,
+            log_storage,
         }
     }
 
@@ -192,14 +198,16 @@ impl Raft {
         app_msgs: EventStream,
         node_msgs: EventStream,
         output: mpsc::Sender<NodeOutput>,
-    ) -> Raft {
+        log_storage: S,
+    ) -> Self {
         Raft {
             own_id: node_id,
-            nodes: nodes,
+            nodes,
             entries: Entries { entries: vec![] },
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),
-            output: output,
+            output,
+            log_storage,
         }
     }
 

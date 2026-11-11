@@ -1,9 +1,9 @@
 use super::*;
 
 impl Candidate {
-    pub(super) fn act(
+    pub(super) fn act<S: LogStorage>(
         self,
-        raft: &Raft,
+        raft: &Raft<S>,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
@@ -34,7 +34,7 @@ impl Candidate {
         )
     }
 
-    fn on_vote_granted(self, raft: &Raft) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_vote_granted<S: LogStorage>(self, raft: &Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
         // todo: remember who sent votes to make sure
         // that no duplicated votes could affect elections
         let total_votes = self.votes_received + 1;

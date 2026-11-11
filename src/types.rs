@@ -27,6 +27,7 @@ pub enum RaftMsg {
         sender: NodeId,
         term: Term,
         accepted: bool,
+        log_length: u64,
     },
 }
 
@@ -67,8 +68,12 @@ impl Display for RaftMsg {
                 term,
                 accepted,
                 sender,
+                log_length,
             } => {
-                format!("{}({}, accepted={})", "AppendResponse", term, accepted)
+                format!(
+                    "{}({}, accepted={} log={})",
+                    "AppendResponse", term, accepted, log_length
+                )
             }
         };
 

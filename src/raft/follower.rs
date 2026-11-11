@@ -141,6 +141,7 @@ impl Follower {
                 term: suggested_term,
                 accepted,
                 sender: raft.own_id.clone(),
+                log_length: 0, // todo: insert real log length
             },
         ));
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };

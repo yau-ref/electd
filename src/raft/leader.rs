@@ -10,8 +10,11 @@ impl Leader {
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
             Event::Tick => self.on_tick(raft),
-            Event::Msg(msg @ RaftMsg::AppendResponse { .. }) => {
-                info!("Received AppendResponse {:?}", msg);
+            Event::Msg(RaftMsg::AppendResponse {
+                sender, log_length, ..
+            }) => {
+                info!("Received AppendResponse {} {}", sender, log_length);
+                raft.sent_length.insert(sender, log_length);
                 (NodeRaftState::Leader(self), vec![])
             }
             Event::Msg(_) => (NodeRaftState::Leader(self), vec![]),

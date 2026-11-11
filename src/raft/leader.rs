@@ -1,48 +1,51 @@
 use super::*;
 
-impl Raft {
-    pub fn act_leader(&self, state: Leader, event: Event) -> (NodeRaftState, Vec<NodeOutput>) {
-        let term = state.term;
+impl Leader {
+    pub(super) fn act(self, raft: &Raft, event: Event) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
-            Event::Tick => {
-                let append_request = RaftMsg::AppendRequest(AppendRequest {
-                    leader_id: self.own_id.clone(),
-                    term: term,
-                    prev_log_index: 0,
-                    prev_log_term: term, // todo: log term should be separate entity
-                    commit_index: 0,
-                    entries: self.entries.entries.clone(), // do not send all entries
-                });
-                (
-                    NodeRaftState::Leader(state),
-                    vec![NodeOutput::All(append_request)],
-                )
-            }
+            Event::Tick => self.on_tick(raft),
             Event::Msg(msg @ RaftMsg::AppendResponse { .. }) => {
                 info!("Received AppendResponse {:?}", msg);
-                (NodeRaftState::Leader(state), vec![])
+                (NodeRaftState::Leader(self), vec![])
             }
-            Event::Msg(_) => (NodeRaftState::Leader(state), vec![]),
-            Event::Command(cmd) => {
-                info!("Received cmd {:?}", cmd);
-                match cmd {
-                    AppCommand::Put { key, value } => {
-                        let append = RaftMsg::AppendRequest(AppendRequest {
-                            leader_id: self.own_id.clone(),
-                            term,
-                            prev_log_index: 0,
-                            prev_log_term: 0,
-                            commit_index: 0,
-                            entries: vec![Entry::Set {
-                                term: term,
-                                key: key,
-                                value: value,
-                            }],
-                        });
-                        let append = NodeOutput::All(append);
-                        (NodeRaftState::Leader(state), vec![append])
-                    }
-                }
+            Event::Msg(_) => (NodeRaftState::Leader(self), vec![]),
+            Event::Command(cmd) => self.on_command(raft, cmd),
+        }
+    }
+
+    fn on_tick(self, raft: &Raft) -> (NodeRaftState, Vec<NodeOutput>) {
+        let append_request = RaftMsg::AppendRequest(AppendRequest {
+            leader_id: raft.own_id.clone(),
+            term: self.term,
+            prev_log_index: 0,
+            prev_log_term: self.term, // todo: log term should be separate entity
+            commit_index: 0,
+            entries: raft.entries.entries.clone(), // do not send all entries
+        });
+        (
+            NodeRaftState::Leader(self),
+            vec![NodeOutput::All(append_request)],
+        )
+    }
+
+    fn on_command(self, raft: &Raft, cmd: AppCommand) -> (NodeRaftState, Vec<NodeOutput>) {
+        info!("Received cmd {:?}", cmd);
+        match cmd {
+            AppCommand::Put { key, value } => {
+                let append = RaftMsg::AppendRequest(AppendRequest {
+                    leader_id: raft.own_id.clone(),
+                    term: self.term,
+                    prev_log_index: 0,
+                    prev_log_term: 0,
+                    commit_index: 0,
+                    entries: vec![Entry::Set {
+                        term: self.term,
+                        key: key,
+                        value: value,
+                    }],
+                });
+                let append = NodeOutput::All(append);
+                (NodeRaftState::Leader(self), vec![append])
             }
         }
     }
@@ -59,7 +62,7 @@ mod tests {
     fn leader_on_tick_sends_heartbeat() {
         let term = 0;
         let (raft, _) = test_raft(2);
-        let (new_state, out) = raft.act_leader(Leader { term: 0 }, Event::Tick);
+        let (new_state, out) = Leader { term: 0 }.act(&raft, Event::Tick);
         let expected_state = NodeRaftState::Leader(Leader { term: term });
         // stay in leader state
         assert_eq!(new_state, expected_state);

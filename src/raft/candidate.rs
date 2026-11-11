@@ -1,52 +1,58 @@
 use super::*;
 
-impl Raft {
-    pub(super) fn act_candidate(
-        &mut self,
-        state: Candidate,
+impl Candidate {
+    pub(super) fn act(
+        self,
+        raft: &Raft,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         // todo: reconsider tpye casting
-        if now - state.election_started > Duration::from_millis(self.election_timeout as u64) {
-            info!("Restarting elections as timeout reached!");
-            return (
-                NodeRaftState::Follower(Follower {
-                    term: state.term,
-                    last_heartbeat: now,
-                    leader_id: None,
-                    voted_for: None,
-                }),
-                vec![],
-            );
+        if now - self.election_started > Duration::from_millis(raft.election_timeout as u64) {
+            return self.on_election_timeout(now);
         }
 
         match event {
             Event::Msg(RaftMsg::VoteResponse {
                 term: vote_term,
                 granted,
-            }) if vote_term == state.term && granted => {
-                // todo: remember who sent votes to make sure
-                // that no duplicated votes could affect elections
-                let total_votes = state.votes_received + 1;
-                if total_votes > (self.nodes.len() + 1) / 2 {
-                    info!("Yaaay, I'm a leader now");
-                    (NodeRaftState::Leader(Leader { term: state.term }), vec![])
-                } else {
-                    info!(
-                        "Got {} votes, which is not enough, waiting for more",
-                        total_votes
-                    );
-                    (
-                        NodeRaftState::Candidate(Candidate {
-                            votes_received: total_votes,
-                            ..state
-                        }),
-                        vec![],
-                    )
-                }
-            }
-            _ => (NodeRaftState::Candidate(state), vec![]),
+            }) if vote_term == self.term && granted => self.on_vote_granted(raft),
+            _ => (NodeRaftState::Candidate(self), vec![]),
+        }
+    }
+
+    fn on_election_timeout(self, now: Instant) -> (NodeRaftState, Vec<NodeOutput>) {
+        info!("Restarting elections as timeout reached!");
+        (
+            NodeRaftState::Follower(Follower {
+                term: self.term,
+                last_heartbeat: now,
+                leader_id: None,
+                voted_for: None,
+            }),
+            vec![],
+        )
+    }
+
+    fn on_vote_granted(self, raft: &Raft) -> (NodeRaftState, Vec<NodeOutput>) {
+        // todo: remember who sent votes to make sure
+        // that no duplicated votes could affect elections
+        let total_votes = self.votes_received + 1;
+        if total_votes > (raft.nodes.len() + 1) / 2 {
+            info!("Yaaay, I'm a leader now");
+            (NodeRaftState::Leader(Leader { term: self.term }), vec![])
+        } else {
+            info!(
+                "Got {} votes, which is not enough, waiting for more",
+                total_votes
+            );
+            (
+                NodeRaftState::Candidate(Candidate {
+                    votes_received: total_votes,
+                    ..self
+                }),
+                vec![],
+            )
         }
     }
 }
@@ -63,14 +69,15 @@ mod tests {
     #[tokio::test]
     async fn granted_vote_makes_candidate_leader() {
         let term = 0;
-        let (mut raft, _) = test_raft(2);
+        let (raft, _) = test_raft(2);
         let now = Instant::now();
-        let (new_state, _) = raft.act_candidate(
-            Candidate {
-                term,
-                votes_received: 1,
-                election_started: now,
-            },
+        let (new_state, _) = Candidate {
+            term,
+            votes_received: 1,
+            election_started: now,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
@@ -84,15 +91,16 @@ mod tests {
     #[tokio::test]
     async fn denied_vote_keeps_candidate_as_candidate() {
         let term = 0;
-        let (mut raft, _) = test_raft(2);
+        let (raft, _) = test_raft(2);
 
         let now = Instant::now();
-        let (new_state, _) = raft.act_candidate(
-            Candidate {
-                term,
-                votes_received: 1,
-                election_started: now,
-            },
+        let (new_state, _) = Candidate {
+            term,
+            votes_received: 1,
+            election_started: now,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: false,
@@ -106,16 +114,17 @@ mod tests {
     #[tokio::test]
     async fn candidate_becomes_leader_only_after_majority_of_affirmative_votes() {
         let term = 0;
-        let (mut raft, _) = test_raft(5);
+        let (raft, _) = test_raft(5);
         let now = Instant::now();
         let election_started = now;
 
-        let (new_state, _) = raft.act_candidate(
-            Candidate {
-                term,
-                votes_received: 2,
-                election_started,
-            },
+        let (new_state, _) = Candidate {
+            term,
+            votes_received: 2,
+            election_started,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
@@ -124,12 +133,13 @@ mod tests {
         );
         assert!(matches!(new_state, NodeRaftState::Candidate(_)));
 
-        let (new_state, _) = raft.act_candidate(
-            Candidate {
-                term,
-                votes_received: 3,
-                election_started,
-            },
+        let (new_state, _) = Candidate {
+            term,
+            votes_received: 3,
+            election_started,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,

@@ -225,8 +225,8 @@ impl Raft {
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match state {
-            NodeRaftState::Leader(leader) => self.act_leader(leader, event),
-            NodeRaftState::Candidate(candidate) => self.act_candidate(candidate, event, now),
+            NodeRaftState::Leader(leader) => leader.act(self, event),
+            NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
             NodeRaftState::Follower(follower) => follower.act(self, event, now),
         }
     }

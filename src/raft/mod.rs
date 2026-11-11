@@ -35,7 +35,7 @@ pub struct Node {
 }
 
 pub struct Raft<S: LogStorage> {
-    nodes: Vec<NodeId>,
+    peers: Vec<NodeId>,
     // todo: might need mutex here
     own_id: NodeId,
     election_timeout: usize,
@@ -165,7 +165,7 @@ impl<S: LogStorage> Raft<S> {
         output: mpsc::Sender<NodeOutput>,
         log_storage: S,
     ) -> Self {
-        let nodes = cfg
+        let peers = cfg
             .nodes
             .iter()
             .map(|(node_id, _)| node_id.clone()) // todo: reconsider cloning
@@ -179,7 +179,7 @@ impl<S: LogStorage> Raft<S> {
 
         Raft {
             own_id: cfg.id.clone(),
-            nodes: nodes,
+            peers,
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
@@ -192,7 +192,7 @@ impl<S: LogStorage> Raft<S> {
     // todo: this is for tests only
     pub fn new_simple(
         node_id: String,
-        nodes: Vec<String>,
+        peers: Vec<String>,
         app_msgs: EventStream,
         node_msgs: EventStream,
         output: mpsc::Sender<NodeOutput>,
@@ -200,7 +200,7 @@ impl<S: LogStorage> Raft<S> {
     ) -> Self {
         Raft {
             own_id: node_id,
-            nodes,
+            peers,
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),
             output,

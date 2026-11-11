@@ -38,7 +38,7 @@ impl Candidate {
         // todo: remember who sent votes to make sure
         // that no duplicated votes could affect elections
         let total_votes = self.votes_received + 1;
-        if total_votes > (raft.nodes.len() + 1) / 2 {
+        if total_votes > (raft.peers.len() + 1) / 2 {
             info!("Yaaay, I'm a leader now");
             (NodeRaftState::Leader(Leader { term: self.term }), vec![])
         } else {

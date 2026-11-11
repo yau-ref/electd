@@ -1,125 +1,142 @@
 use super::*;
 
-impl Raft {
-    pub(super) fn act_follower(
-        &self,
-        term: Term,
-        last_heartbeat: Instant,
-        leader_id: Option<NodeId>,
-        voted_for: Option<(Term, NodeId)>,
+impl Follower {
+    pub(super) fn act(
+        self,
+        raft: &Raft,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
-            Event::Tick => {
-                match leader_id {
-                    _ if now - last_heartbeat
-                    // todo: don't like this casting
-                        > Duration::from_millis(self.election_timeout as u64) =>
-                    {
-                        let new_term = term + 1;
-                        info!(
-                            "No leader for too long, starting election, term = {}",
-                            new_term
-                        );
-                        (
-                            self.become_candidate(new_term, 1, now), // 1 to count self
-                            vec![NodeOutput::All(RaftMsg::VoteRequest {
-                                term: new_term,
-                                candidate_id: self.own_id.clone(),
-                            })],
-                        )
-                    }
-                    _ => (
-                        self.become_follower(term, last_heartbeat, leader_id, voted_for),
-                        vec![],
-                    ),
-                }
-            }
-            Event::Msg(msg) => match msg {
-                RaftMsg::VoteRequest {
-                    term: suggested_term,
-                    candidate_id,
-                } => {
-                    let term_is_okay = suggested_term >= term;
-
-                    let no_contradicting_vote =
-                        voted_for.clone().map_or(true, |(old_term, candidate)| {
-                            (suggested_term > old_term)
-                                || (suggested_term == old_term && candidate == candidate_id)
-                        });
-
-                    let agreed = term_is_okay && no_contradicting_vote;
-                    let new_term = term.max(suggested_term);
-
-                    // clone, as candidate_id is moved into new_voted_for below
-                    let response = NodeOutput::One((
-                        candidate_id.clone(),
-                        RaftMsg::VoteResponse {
-                            term: new_term,
-                            granted: agreed,
-                        },
-                    ));
-
-                    let new_voted_for = if !agreed {
-                        voted_for
-                    } else {
-                        Some((suggested_term, candidate_id))
-                    };
-
-                    (
-                        self.become_follower(new_term, now, leader_id, new_voted_for),
-                        vec![response],
-                    )
-                }
-                RaftMsg::AppendRequest {
-                    leader_id: sender,
-                    term: suggested_term,
-                    prev_log_index,
-                    prev_log_term,
-                    commit_index,
-                    entries,
-                } => {
-                    let (leader_id, term, voted_for) = if suggested_term > term {
-                        info!("Got new leader = {:?}, term = {}", &sender, suggested_term);
-                        (Some(sender.clone()), suggested_term, None)
-                    } else {
-                        (leader_id, term, voted_for)
-                    };
-
-                    let accepted = suggested_term == term && leader_id.as_ref() == Some(&sender);
-
-                    info!("Got new entries: ");
-                    for entry in entries {
-                        info!("Entry = {:?}", entry);
-                    }
-
-                    let response = NodeOutput::One((
-                        sender,
-                        RaftMsg::AppendResponse {
-                            term: suggested_term,
-                            accepted,
-                        },
-                    ));
-                    let last_heartbeat = if accepted { now } else { last_heartbeat };
-                    (
-                        self.become_follower(term, last_heartbeat, leader_id, voted_for),
-                        vec![response],
-                    )
-                }
-                _ => (
-                    self.become_follower(term, last_heartbeat, leader_id, voted_for),
-                    vec![],
-                ),
-            },
+            Event::Tick => self.on_tick(raft, now),
+            Event::Msg(RaftMsg::VoteRequest {
+                term: suggested_term,
+                candidate_id,
+            }) => self.on_vote_request(suggested_term, candidate_id, now),
+            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(req, now),
+            Event::Msg(_) => (NodeRaftState::Follower(self), vec![]),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
-                (
-                    self.become_follower(term, last_heartbeat, leader_id, voted_for),
-                    vec![],
-                )
+                (NodeRaftState::Follower(self), vec![])
             }
         }
+    }
+
+    fn on_tick(self, raft: &Raft, now: Instant) -> (NodeRaftState, Vec<NodeOutput>) {
+        // todo: don't like this casting
+        if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
+            let new_term = self.term + 1;
+            info!(
+                "No leader for too long, starting election, term = {}",
+                new_term
+            );
+            (
+                NodeRaftState::Candidate(Candidate {
+                    term: new_term,
+                    votes_received: 1, // 1 to count self
+                    election_started: now,
+                }),
+                vec![NodeOutput::All(RaftMsg::VoteRequest {
+                    term: new_term,
+                    candidate_id: raft.own_id.clone(),
+                })],
+            )
+        } else {
+            (NodeRaftState::Follower(self), vec![])
+        }
+    }
+
+    fn on_vote_request(
+        self,
+        suggested_term: Term,
+        candidate_id: NodeId,
+        now: Instant,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
+        let term_is_okay = suggested_term >= self.term;
+
+        let no_contradicting_vote = self
+            .voted_for
+            .clone()
+            .map_or(true, |(old_term, candidate)| {
+                (suggested_term > old_term)
+                    || (suggested_term == old_term && candidate == candidate_id)
+            });
+
+        let agreed = term_is_okay && no_contradicting_vote;
+        let new_term = self.term.max(suggested_term);
+
+        // clone, as candidate_id is moved into voted_for below
+        let response = NodeOutput::One((
+            candidate_id.clone(),
+            RaftMsg::VoteResponse {
+                term: new_term,
+                granted: agreed,
+            },
+        ));
+
+        let voted_for = if !agreed {
+            self.voted_for
+        } else {
+            Some((suggested_term, candidate_id))
+        };
+
+        (
+            NodeRaftState::Follower(Follower {
+                term: new_term,
+                last_heartbeat: now,
+                voted_for,
+                ..self
+            }),
+            vec![response],
+        )
+    }
+
+    fn on_append_request(
+        self,
+        req: AppendRequest,
+        now: Instant,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
+        let AppendRequest {
+            leader_id: sender,
+            term: suggested_term,
+            entries,
+            ..
+        } = req;
+
+        let state = if suggested_term > self.term {
+            info!("Got new leader = {:?}, term = {}", &sender, suggested_term);
+            Follower {
+                term: suggested_term,
+                leader_id: Some(sender.clone()),
+                voted_for: None,
+                ..self
+            }
+        } else {
+            self
+        };
+
+        let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
+
+        info!("Got new entries: ");
+        for entry in entries {
+            info!("Entry = {:?}", entry);
+        }
+
+        let response = NodeOutput::One((
+            sender,
+            RaftMsg::AppendResponse {
+                term: suggested_term,
+                accepted,
+            },
+        ));
+        let last_heartbeat = if accepted { now } else { state.last_heartbeat };
+        (
+            NodeRaftState::Follower(Follower {
+                last_heartbeat,
+                ..state
+            }),
+            vec![response],
+        )
     }
 }
 
@@ -131,7 +148,7 @@ mod tests {
 
     use crate::raft::NodeOutput;
     use crate::raft::test_utils::test_raft;
-    use crate::stm::NodeRaftState;
+    use crate::stm::{Candidate, Follower, NodeRaftState};
     use crate::types::{Event, RaftMsg};
 
     #[test]
@@ -140,26 +157,30 @@ mod tests {
         let (raft, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) =
-            raft.act_follower(term, now, Some("node1".to_string()), None, Event::Tick, now);
+        let (new_state, out) = Follower {
+            term,
+            last_heartbeat: now,
+            leader_id: Some("node1".to_string()),
+            voted_for: None,
+        }
+        .act(&raft, Event::Tick, now);
 
-        assert!(matches!(new_state, NodeRaftState::Follower { .. }));
+        assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.is_empty());
 
         let last_heartbeat = now - Duration::from_millis(raft.election_timeout as u64 + 1);
 
-        let (new_state, out) = raft.act_follower(
+        let (new_state, out) = Follower {
             term,
             last_heartbeat,
-            Some("node1".to_string()),
-            None,
-            Event::Tick,
-            now,
-        );
+            leader_id: Some("node1".to_string()),
+            voted_for: None,
+        }
+        .act(&raft, Event::Tick, now);
 
         assert!(matches!(
             new_state,
-            NodeRaftState::Candidate { term: 1, .. }
+            NodeRaftState::Candidate(Candidate { term: 1, .. })
         ));
         assert!(matches!(
             out.as_slice(),
@@ -175,11 +196,14 @@ mod tests {
         let (raft, _) = test_raft(2);
         let now = Instant::now();
 
-        let (_, out) = raft.act_follower(
-            0,
-            now,
-            None,
-            None,
+        let (_, out) = Follower {
+            term: 0,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node1".to_string(),
@@ -201,11 +225,14 @@ mod tests {
         let (raft, _) = test_raft(2);
         let now = Instant::now();
 
-        let (_, out) = raft.act_follower(
-            1,
-            now,
-            None,
-            None,
+        let (_, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 0,
                 candidate_id: "node1".to_string(),
@@ -227,11 +254,14 @@ mod tests {
         let (raft, _) = test_raft(2);
         let now = Instant::now();
 
-        let (_, out) = raft.act_follower(
-            1,
-            now,
-            None,
-            Some((1, "node1".to_string())),
+        let (_, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: Some((1, "node1".to_string())),
+        }
+        .act(
+            &raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node2".to_string(),

@@ -3,44 +3,50 @@ use super::*;
 impl Raft {
     pub(super) fn act_candidate(
         &mut self,
-        term: Term,
-        votes_received: usize,
-        election_started: Instant,
+        state: Candidate,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         // todo: reconsider tpye casting
-        if now - election_started > Duration::from_millis(self.election_timeout as u64) {
+        if now - state.election_started > Duration::from_millis(self.election_timeout as u64) {
             info!("Restarting elections as timeout reached!");
-            return (self.become_follower(term, now, None, None), vec![]);
+            return (
+                NodeRaftState::Follower(Follower {
+                    term: state.term,
+                    last_heartbeat: now,
+                    leader_id: None,
+                    voted_for: None,
+                }),
+                vec![],
+            );
         }
 
         match event {
             Event::Msg(RaftMsg::VoteResponse {
                 term: vote_term,
                 granted,
-            }) if vote_term == term && granted => {
+            }) if vote_term == state.term && granted => {
                 // todo: remember who sent votes to make sure
                 // that no duplicated votes could affect elections
-                let total_votes = votes_received + 1;
+                let total_votes = state.votes_received + 1;
                 if total_votes > (self.nodes.len() + 1) / 2 {
                     info!("Yaaay, I'm a leader now");
-                    (self.become_leader(term), vec![])
+                    (NodeRaftState::Leader(Leader { term: state.term }), vec![])
                 } else {
                     info!(
                         "Got {} votes, which is not enough, waiting for more",
                         total_votes
                     );
                     (
-                        self.become_candidate(term, total_votes, election_started),
+                        NodeRaftState::Candidate(Candidate {
+                            votes_received: total_votes,
+                            ..state
+                        }),
                         vec![],
                     )
                 }
             }
-            _ => (
-                self.become_candidate(term, votes_received, election_started),
-                vec![],
-            ),
+            _ => (NodeRaftState::Candidate(state), vec![]),
         }
     }
 }
@@ -50,7 +56,7 @@ mod tests {
     use std::time::Instant;
 
     use crate::raft::test_utils::test_raft;
-    use crate::stm::NodeRaftState;
+    use crate::stm::{Candidate, Leader, NodeRaftState};
     use crate::types::Event;
     use crate::types::RaftMsg;
 
@@ -60,9 +66,11 @@ mod tests {
         let (mut raft, _) = test_raft(2);
         let now = Instant::now();
         let (new_state, _) = raft.act_candidate(
-            term,
-            1,
-            now,
+            Candidate {
+                term,
+                votes_received: 1,
+                election_started: now,
+            },
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
@@ -70,7 +78,7 @@ mod tests {
             now,
         );
 
-        assert_eq!(new_state, NodeRaftState::Leader { term });
+        assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
     }
 
     #[tokio::test]
@@ -80,9 +88,11 @@ mod tests {
 
         let now = Instant::now();
         let (new_state, _) = raft.act_candidate(
-            term,
-            1,
-            now,
+            Candidate {
+                term,
+                votes_received: 1,
+                election_started: now,
+            },
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: false,
@@ -90,7 +100,7 @@ mod tests {
             now,
         );
 
-        assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
+        assert!(matches!(new_state, NodeRaftState::Candidate(_)));
     }
 
     #[tokio::test]
@@ -101,27 +111,31 @@ mod tests {
         let election_started = now;
 
         let (new_state, _) = raft.act_candidate(
-            term,
-            2,
-            election_started,
+            Candidate {
+                term,
+                votes_received: 2,
+                election_started,
+            },
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
             }),
             now,
         );
-        assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
+        assert!(matches!(new_state, NodeRaftState::Candidate(_)));
 
         let (new_state, _) = raft.act_candidate(
-            term,
-            3,
-            election_started,
+            Candidate {
+                term,
+                votes_received: 3,
+                election_started,
+            },
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
             }),
             now,
         );
-        assert_eq!(new_state, NodeRaftState::Leader { term });
+        assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
     }
 }

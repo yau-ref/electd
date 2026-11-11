@@ -22,18 +22,21 @@ pub enum RaftMsg {
         granted: bool,
     },
 
-    AppendRequest {
-        leader_id: NodeId,
-        term: Term,
-        prev_log_index: u32,
-        prev_log_term: Term,
-        commit_index: u32,
-        entries: Vec<Entry>,
-    },
+    AppendRequest(AppendRequest),
     AppendResponse {
         term: Term,
         accepted: bool,
     },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AppendRequest {
+    pub leader_id: NodeId,
+    pub term: Term,
+    pub prev_log_index: u32,
+    pub prev_log_term: Term,
+    pub commit_index: u32,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Debug)]
@@ -62,7 +65,7 @@ impl Display for RaftMsg {
         let x = match self {
             RaftMsg::VoteRequest { term, .. } => format!("{}({})", "VoteRequest", term),
             RaftMsg::VoteResponse { .. } => format!("{}()", "VoteResponse"),
-            RaftMsg::AppendRequest { term, .. } => format!("{}({})", "AppendRequest", term),
+            RaftMsg::AppendRequest(req) => format!("{}({})", "AppendRequest", req.term),
             RaftMsg::AppendResponse { term, accepted } => {
                 format!("{}({}, accepted={})", "AppendResponse", term, accepted)
             }

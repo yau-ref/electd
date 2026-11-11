@@ -5,7 +5,7 @@ use serde_json;
 #[cfg(test)]
 mod test_utils;
 
-use crate::stm::NodeRaftState;
+use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
 use log::{error, info};
@@ -225,51 +225,10 @@ impl Raft {
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match state {
-            NodeRaftState::Leader { term } => self.act_leader(term, event),
-            NodeRaftState::Candidate {
-                term,
-                votes_received,
-                election_started,
-            } => self.act_candidate(term, votes_received, election_started, event, now),
-            NodeRaftState::Follower {
-                term,
-                last_heartbeat,
-                leader_id,
-                voted_for,
-            } => self.act_follower(term, last_heartbeat, leader_id, voted_for, event, now),
+            NodeRaftState::Leader(leader) => self.act_leader(leader, event),
+            NodeRaftState::Candidate(candidate) => self.act_candidate(candidate, event, now),
+            NodeRaftState::Follower(follower) => follower.act(self, event, now),
         }
-    }
-
-    fn become_follower(
-        &self,
-        term: Term,
-        last_heartbeat: Instant,
-        leader_id: Option<NodeId>,
-        voted_for: Option<(Term, NodeId)>,
-    ) -> NodeRaftState {
-        NodeRaftState::Follower {
-            term,
-            last_heartbeat,
-            leader_id,
-            voted_for,
-        }
-    }
-
-    fn become_candidate(
-        &self,
-        term: Term,
-        votes_received: usize,
-        election_started: Instant,
-    ) -> NodeRaftState {
-        NodeRaftState::Candidate {
-            term: term,
-            votes_received: votes_received,
-            election_started: election_started,
-        }
-    }
-
-    fn become_leader(&self, term: Term) -> NodeRaftState {
-        NodeRaftState::Leader { term: term }
     }
 
     async fn send_output(self: &Self, output: Vec<NodeOutput>) {

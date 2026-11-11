@@ -5,40 +5,49 @@ use std::time::Instant;
 type Term = u32;
 
 #[derive(Debug, PartialEq)]
+pub struct Leader {
+    pub term: Term,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Candidate {
+    pub term: Term,
+    pub votes_received: usize,
+    pub election_started: Instant,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Follower {
+    pub term: Term,
+    pub last_heartbeat: Instant,
+    pub leader_id: Option<NodeId>,
+    pub voted_for: Option<(Term, NodeId)>,
+}
+
+#[derive(Debug, PartialEq)]
 pub enum NodeRaftState {
-    Leader {
-        term: Term,
-    },
-    Candidate {
-        term: Term,
-        votes_received: usize,
-        election_started: Instant,
-    },
-    Follower {
-        term: Term,
-        last_heartbeat: Instant,
-        leader_id: Option<NodeId>,
-        voted_for: Option<(Term, NodeId)>,
-    },
+    Leader(Leader),
+    Candidate(Candidate),
+    Follower(Follower),
 }
 
 impl Default for NodeRaftState {
     fn default() -> Self {
-        Self::Follower {
+        Self::Follower(Follower {
             term: 0,
             last_heartbeat: Instant::now(),
             leader_id: None,
             voted_for: None,
-        }
+        })
     }
 }
 
 impl Display for NodeRaftState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            NodeRaftState::Leader { term } => format!("LEADER#{}", term),
-            NodeRaftState::Candidate { term, .. } => format!("CANDIDATE#{}", term),
-            NodeRaftState::Follower { term, .. } => format!("FOLLOWER#{}", term),
+            NodeRaftState::Leader(Leader { term }) => format!("LEADER#{}", term),
+            NodeRaftState::Candidate(Candidate { term, .. }) => format!("CANDIDATE#{}", term),
+            NodeRaftState::Follower(Follower { term, .. }) => format!("FOLLOWER#{}", term),
         };
         write!(f, "{}", name)
     }

@@ -168,4 +168,82 @@ mod tests {
             })] if candidate_id == "node0"
         ));
     }
+
+    #[test]
+    fn follower_grants_vote_request_for_newer_term() {
+        let (raft, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (_, out) = raft.act_follower(
+            0,
+            now,
+            None,
+            None,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 1,
+                candidate_id: "node1".to_string(),
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 1,
+                granted: true,
+            }))] if recipient == "node1"
+        ));
+    }
+
+    #[test]
+    fn follower_refuses_vote_request_for_older_term() {
+        let (raft, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (_, out) = raft.act_follower(
+            1,
+            now,
+            None,
+            None,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 0,
+                candidate_id: "node1".to_string(),
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 0,
+                granted: false,
+            }))] if recipient == "node1"
+        ));
+    }
+
+    #[test]
+    fn follower_declines_vote_request_after_voting_for_another_node() {
+        let (raft, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (_, out) = raft.act_follower(
+            1,
+            now,
+            None,
+            Some((1, "node1".to_string())),
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 1,
+                candidate_id: "node2".to_string(),
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 1,
+                granted: false,
+            }))] if recipient == "node2"
+        ));
+    }
 }

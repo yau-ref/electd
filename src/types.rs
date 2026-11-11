@@ -13,20 +13,11 @@ pub enum Event {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RaftMsg {
-    VoteRequest {
-        candidate_id: NodeId,
-        term: Term,
-    },
-    VoteResponse {
-        term: Term,
-        granted: bool,
-    },
+    VoteRequest { candidate_id: NodeId, term: Term },
+    VoteResponse { term: Term, granted: bool },
 
     AppendRequest(AppendRequest),
-    AppendResponse {
-        term: Term,
-        accepted: bool,
-    },
+    AppendResponse { term: Term, accepted: bool },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -36,7 +27,7 @@ pub struct AppendRequest {
     pub prev_log_index: u32,
     pub prev_log_term: Term,
     pub commit_index: u32,
-    pub entries: Vec<Entry>,
+    pub log_entries: Vec<Entry>,
 }
 
 #[derive(Debug)]
@@ -54,10 +45,6 @@ pub enum Entry {
         key: String,
         value: String,
     },
-}
-
-pub struct Entries {
-    pub entries: Vec<Entry>,
 }
 
 impl Display for RaftMsg {

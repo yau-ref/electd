@@ -24,7 +24,7 @@ impl Leader {
             prev_log_index: 0,
             prev_log_term: self.term, // todo: log term should be separate entity
             commit_index: 0,
-            entries: raft.entries.entries.clone(), // do not send all entries
+            log_entries: vec![], // send actual log entries
         });
         (
             NodeRaftState::Leader(self),
@@ -46,7 +46,7 @@ impl Leader {
                     prev_log_index: 0,
                     prev_log_term: 0,
                     commit_index: 0,
-                    entries: vec![Entry::Set {
+                    log_entries: vec![Entry::Set {
                         term: self.term,
                         key: key,
                         value: value,

@@ -111,7 +111,7 @@ impl Follower {
         let AppendRequest {
             leader_id: sender,
             term: suggested_term,
-            entries,
+            log_entries,
             ..
         } = req;
 
@@ -130,7 +130,7 @@ impl Follower {
         let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
 
         info!("Got new entries: ");
-        for entry in entries {
+        for entry in log_entries {
             // raft.entries.entries.push(entry);
             info!("Entry = {:?}", entry);
         }

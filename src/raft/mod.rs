@@ -37,7 +37,6 @@ pub struct Node {
 pub struct Raft<S: LogStorage> {
     nodes: Vec<NodeId>,
     // todo: might need mutex here
-    entries: Entries,
     own_id: NodeId,
     election_timeout: usize,
     events: EventStream,
@@ -181,7 +180,6 @@ impl<S: LogStorage> Raft<S> {
         Raft {
             own_id: cfg.id.clone(),
             nodes: nodes,
-            entries: Entries { entries: vec![] },
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
@@ -203,7 +201,6 @@ impl<S: LogStorage> Raft<S> {
         Raft {
             own_id: node_id,
             nodes,
-            entries: Entries { entries: vec![] },
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),
             output,

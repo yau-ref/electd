@@ -13,7 +13,7 @@ impl Follower {
                 term: suggested_term,
                 candidate_id,
             }) => self.on_vote_request(suggested_term, candidate_id, now),
-            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(req, now, raft),
+            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(raft, req, now),
             Event::Msg(_) => (NodeRaftState::Follower(self), vec![]),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
@@ -104,9 +104,9 @@ impl Follower {
 
     fn on_append_request<S: LogStorage>(
         self,
+        raft: &Raft<S>,
         req: AppendRequest,
         now: Instant,
-        raft: &Raft<S>,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         let AppendRequest {
             leader_id: sender,
@@ -140,6 +140,7 @@ impl Follower {
             RaftMsg::AppendResponse {
                 term: suggested_term,
                 accepted,
+                sender: raft.own_id.clone(),
             },
         ));
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };

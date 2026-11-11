@@ -13,11 +13,21 @@ pub enum Event {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RaftMsg {
-    VoteRequest { candidate_id: NodeId, term: Term },
-    VoteResponse { term: Term, granted: bool },
+    VoteRequest {
+        candidate_id: NodeId,
+        term: Term,
+    },
+    VoteResponse {
+        term: Term,
+        granted: bool,
+    },
 
     AppendRequest(AppendRequest),
-    AppendResponse { term: Term, accepted: bool },
+    AppendResponse {
+        sender: NodeId,
+        term: Term,
+        accepted: bool,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,7 +63,11 @@ impl Display for RaftMsg {
             RaftMsg::VoteRequest { term, .. } => format!("{}({})", "VoteRequest", term),
             RaftMsg::VoteResponse { .. } => format!("{}()", "VoteResponse"),
             RaftMsg::AppendRequest(req) => format!("{}({})", "AppendRequest", req.term),
-            RaftMsg::AppendResponse { term, accepted } => {
+            RaftMsg::AppendResponse {
+                term,
+                accepted,
+                sender,
+            } => {
                 format!("{}({}, accepted={})", "AppendResponse", term, accepted)
             }
         };

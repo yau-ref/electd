@@ -7,13 +7,12 @@ impl Raft {
         votes_received: usize,
         election_started: Instant,
         event: Event,
+        now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
-        if election_started.elapsed() > Duration::from_millis(3000) {
+        // todo: reconsider tpye casting
+        if now - election_started > Duration::from_millis(self.election_timeout as u64) {
             info!("Restarting elections as timeout reached!");
-            return (
-                self.become_follower(term, Instant::now(), None, None),
-                vec![],
-            );
+            return (self.become_follower(term, now, None, None), vec![]);
         }
 
         match event {
@@ -59,14 +58,16 @@ mod tests {
     async fn granted_vote_makes_candidate_leader() {
         let term = 0;
         let (mut raft, _) = test_raft(2);
+        let now = Instant::now();
         let (new_state, _) = raft.act_candidate(
             term,
             1,
-            Instant::now(),
+            now,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
             }),
+            now,
         );
 
         assert_eq!(new_state, NodeRaftState::Leader { term });
@@ -77,14 +78,16 @@ mod tests {
         let term = 0;
         let (mut raft, _) = test_raft(2);
 
+        let now = Instant::now();
         let (new_state, _) = raft.act_candidate(
             term,
             1,
-            Instant::now(),
+            now,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: false,
             }),
+            now,
         );
 
         assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
@@ -94,7 +97,8 @@ mod tests {
     async fn candidate_becomes_leader_only_after_majority_of_affirmative_votes() {
         let term = 0;
         let (mut raft, _) = test_raft(5);
-        let election_started = Instant::now();
+        let now = Instant::now();
+        let election_started = now;
 
         let (new_state, _) = raft.act_candidate(
             term,
@@ -104,6 +108,7 @@ mod tests {
                 term,
                 granted: true,
             }),
+            now,
         );
         assert!(matches!(new_state, NodeRaftState::Candidate { .. }));
 
@@ -115,6 +120,7 @@ mod tests {
                 term,
                 granted: true,
             }),
+            now,
         );
         assert_eq!(new_state, NodeRaftState::Leader { term });
     }

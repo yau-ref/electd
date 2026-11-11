@@ -8,11 +8,12 @@ impl Raft {
         leader_id: Option<NodeId>,
         voted_for: Option<(Term, NodeId)>,
         event: Event,
+        now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         match event {
             Event::Tick => {
                 match leader_id {
-                    _ if last_heartbeat.elapsed()
+                    _ if now - last_heartbeat
                     // todo: don't like this casting
                         > Duration::from_millis(self.election_timeout as u64) =>
                     {
@@ -22,7 +23,7 @@ impl Raft {
                             new_term
                         );
                         (
-                            self.become_candidate(new_term, 1, Instant::now()), // 1 to count self
+                            self.become_candidate(new_term, 1, now), // 1 to count self
                             vec![NodeOutput::All(RaftMsg::VoteRequest {
                                 term: new_term,
                                 candidate_id: self.own_id.clone(),
@@ -66,7 +67,7 @@ impl Raft {
                     };
 
                     (
-                        self.become_follower(term, Instant::now(), leader_id, new_voted_for),
+                        self.become_follower(term, now, leader_id, new_voted_for),
                         vec![response],
                     )
                 }
@@ -99,11 +100,7 @@ impl Raft {
                             accepted,
                         },
                     ));
-                    let last_heartbeat = if accepted {
-                        Instant::now()
-                    } else {
-                        last_heartbeat
-                    };
+                    let last_heartbeat = if accepted { now } else { last_heartbeat };
                     (
                         self.become_follower(term, last_heartbeat, leader_id, voted_for),
                         vec![response],

@@ -209,7 +209,7 @@ impl Raft {
             if let Event::Msg(_) = event {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
-            let (new_state, output) = self.tick(state, event);
+            let (new_state, output) = self.tick(state, event, Instant::now());
             self.send_output(output).await;
             state = new_state
         }
@@ -217,20 +217,25 @@ impl Raft {
         Ok(())
     }
 
-    fn tick(&mut self, state: NodeRaftState, event: Event) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn tick(
+        &mut self,
+        state: NodeRaftState,
+        event: Event,
+        now: Instant,
+    ) -> (NodeRaftState, Vec<NodeOutput>) {
         match state {
             NodeRaftState::Leader { term } => self.act_leader(term, event),
             NodeRaftState::Candidate {
                 term,
                 votes_received,
                 election_started,
-            } => self.act_candidate(term, votes_received, election_started, event),
+            } => self.act_candidate(term, votes_received, election_started, event, now),
             NodeRaftState::Follower {
                 term,
                 last_heartbeat,
                 leader_id,
                 voted_for,
-            } => self.act_follower(term, last_heartbeat, leader_id, voted_for, event),
+            } => self.act_follower(term, last_heartbeat, leader_id, voted_for, event, now),
         }
     }
 

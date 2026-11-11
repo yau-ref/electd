@@ -52,39 +52,46 @@ impl Follower {
         candidate_id: NodeId,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
-        let term_is_okay = suggested_term >= self.term;
+        let voted_for = if suggested_term > self.term {
+            None
+        } else {
+            self.voted_for
+        };
+        let term = suggested_term.max(self.term);
 
-        let no_contradicting_vote = self
-            .voted_for
-            .clone()
-            .map_or(true, |(old_term, candidate)| {
-                (suggested_term > old_term)
-                    || (suggested_term == old_term && candidate == candidate_id)
-            });
+        // todo: impl this
+        let log_ok = true;
 
-        let agreed = term_is_okay && no_contradicting_vote;
-        let new_term = self.term.max(suggested_term);
+        let agreed = suggested_term == term
+            && log_ok
+            && (voted_for.is_none() || voted_for.clone().map_or(true, |vote| vote == candidate_id));
 
-        // clone, as candidate_id is moved into voted_for below
+        let voted_for = if agreed {
+            Some(candidate_id.clone())
+        } else {
+            voted_for
+        };
+
+        let leader_id = if agreed {
+            Some(candidate_id.clone())
+        } else {
+            self.leader_id
+        };
+
         let response = NodeOutput::One((
             candidate_id.clone(),
             RaftMsg::VoteResponse {
-                term: new_term,
+                term: term,
                 granted: agreed,
             },
         ));
 
-        let voted_for = if !agreed {
-            self.voted_for
-        } else {
-            Some((suggested_term, candidate_id))
-        };
-
         (
             NodeRaftState::Follower(Follower {
-                term: new_term,
+                term: term,
                 last_heartbeat: now,
                 voted_for,
+                leader_id,
                 ..self
             }),
             vec![response],
@@ -258,7 +265,7 @@ mod tests {
             term: 1,
             last_heartbeat: now,
             leader_id: None,
-            voted_for: Some((1, "node1".to_string())),
+            voted_for: Some("node1".to_string()),
         }
         .act(
             &raft,

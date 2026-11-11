@@ -21,7 +21,7 @@ pub struct Follower {
     pub term: Term,
     pub last_heartbeat: Instant,
     pub leader_id: Option<NodeId>,
-    pub voted_for: Option<(Term, NodeId)>,
+    pub voted_for: Option<NodeId>,
 }
 
 #[derive(Debug, PartialEq)]

@@ -166,11 +166,8 @@ impl Follower {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use futures::StreamExt;
-
-    use crate::raft::log_storage::{LogStorage, MemLogStorage};
+    use crate::raft::NodeOutput;
     use crate::raft::test_utils::test_raft;
-    use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::{Candidate, Follower, NodeRaftState};
     use crate::types::{AppendRequest, Entry, Event, RaftMsg};
 
@@ -303,19 +300,7 @@ mod tests {
 
     #[test]
     fn follower_responds_with_log_length_after_appending_entries() {
-        // test_raft uses StubLogStorage, which always returns 0 from append,
-        // so build a raft with a real in-memory log here
-        let (_, app_msgs) = event_stream::<Event>();
-        let (_, node_msgs) = event_stream::<Event>();
-        let (output_sender, _) = event_stream::<NodeOutput>();
-        let mut raft = Raft::new_simple(
-            "node0".to_string(),
-            vec!["node1".to_string()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            output_sender,
-            MemLogStorage::new(),
-        );
+        let (mut raft, _) = test_raft(1);
         let now = Instant::now();
 
         let (new_state, out) = Follower {
@@ -379,8 +364,6 @@ mod tests {
             })),
             now,
         );
-
-        println!("XXXX {:?}", raft.log_storage.entries(0));
 
         assert!(
             matches!(

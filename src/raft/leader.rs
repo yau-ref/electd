@@ -1,5 +1,7 @@
 use std::ops::Index;
 
+use log::debug;
+
 use super::*;
 
 impl Leader {
@@ -13,7 +15,7 @@ impl Leader {
             Event::Msg(RaftMsg::AppendResponse {
                 sender, log_length, ..
             }) => {
-                info!("Received AppendResponse {} {}", sender, log_length);
+                debug!("Received AppendResponse {} {}", sender, log_length);
                 raft.sent_length.insert(sender, log_length);
                 (NodeRaftState::Leader(self), vec![])
             }

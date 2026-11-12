@@ -27,7 +27,15 @@ impl Follower {
         raft: &Raft<S>,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
-        info!("Current log = {:?}", raft.log_storage.entries(0));
+        let log = raft
+            .log_storage
+            .entries(0)
+            .iter()
+            .map(|entry| format!("{:?}", entry))
+            .collect::<Vec<_>>()
+            .join("\n");
+        info!("Current log entries:\n{}", log);
+
         // todo: don't like this casting
         if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
             let new_term = self.term + 1;
@@ -132,8 +140,12 @@ impl Follower {
 
         let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
 
-        info!("Truncating to {}", prev_log_index + 1);
-        raft.log_storage.truncate(prev_log_index + 1);
+        info!(
+            "truncating log with last_index={} to {}",
+            raft.log_storage.last_index(),
+            prev_log_index + 1
+        );
+        raft.log_storage.truncate(prev_log_index);
         for entry in log_entries {
             raft.prev_log_index = raft.log_storage.append(entry);
         }

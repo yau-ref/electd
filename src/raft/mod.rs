@@ -11,7 +11,7 @@ use crate::raft::log_storage::LogIndex;
 use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
-use log::{Log, error, info};
+use log::{Log, debug, error, info};
 use log_storage::LogStorage;
 use rand;
 use std::collections::HashMap;
@@ -109,7 +109,7 @@ async fn handle_node_output(
 }
 
 async fn send_to_node(socket: &Arc<UdpSocket>, msg: &RaftMsg, node: &Node) {
-    info!("Sending msg {} to {}", msg, node.addr);
+    debug!("Sending msg {} to {}", msg, node.addr);
     // todo: handle err
     let bytes = serde_json::to_vec(msg).unwrap();
     socket

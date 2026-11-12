@@ -132,8 +132,8 @@ impl Follower {
 
         let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
 
-        info!("Truncating to {}", prev_log_index);
-        raft.log_storage.truncate(prev_log_index);
+        info!("Truncating to {}", prev_log_index + 1);
+        raft.log_storage.truncate(prev_log_index + 1);
         for entry in log_entries {
             raft.prev_log_index = raft.log_storage.append(entry);
         }
@@ -166,10 +166,13 @@ impl Follower {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::raft::NodeOutput;
+    use futures::StreamExt;
+
+    use crate::raft::log_storage::{LogStorage, MemLogStorage};
     use crate::raft::test_utils::test_raft;
+    use crate::raft::{NodeOutput, Raft, event_stream};
     use crate::stm::{Candidate, Follower, NodeRaftState};
-    use crate::types::{Event, RaftMsg};
+    use crate::types::{AppendRequest, Entry, Event, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() {
@@ -296,5 +299,101 @@ mod tests {
                 granted: false,
             }))] if recipient == "node2"
         ));
+    }
+
+    #[test]
+    fn follower_responds_with_log_length_after_appending_entries() {
+        // test_raft uses StubLogStorage, which always returns 0 from append,
+        // so build a raft with a real in-memory log here
+        let (_, app_msgs) = event_stream::<Event>();
+        let (_, node_msgs) = event_stream::<Event>();
+        let (output_sender, _) = event_stream::<NodeOutput>();
+        let mut raft = Raft::new_simple(
+            "node0".to_string(),
+            vec!["node1".to_string()],
+            app_msgs.boxed(),
+            node_msgs.boxed(),
+            output_sender,
+            MemLogStorage::new(),
+        );
+        let now = Instant::now();
+
+        let (new_state, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: Some("node1".to_string()),
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".to_string(),
+                term: 1,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                commit_index: 0,
+                log_entries: vec![
+                    Entry::Set {
+                        term: 1,
+                        key: "a".to_string(),
+                        value: "1".to_string(),
+                    },
+                    Entry::Set {
+                        term: 1,
+                        key: "b".to_string(),
+                        value: "2".to_string(),
+                    },
+                ],
+            })),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                term: 1,
+                accepted: true,
+                sender,
+                log_length: 2,
+            }))] if recipient == "node1" && sender == "node0"
+        ));
+
+        // the leader sends the next entry; prev_log_index points at the last
+        // entry the follower already has, so the log should grow to 3
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        let (_, out) = follower.act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".to_string(),
+                term: 1,
+                prev_log_index: 2,
+                prev_log_term: 1,
+                commit_index: 0,
+                log_entries: vec![Entry::Set {
+                    term: 1,
+                    key: "c".to_string(),
+                    value: "3".to_string(),
+                }],
+            })),
+            now,
+        );
+
+        println!("XXXX {:?}", raft.log_storage.entries(0));
+
+        assert!(
+            matches!(
+                out.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 1,
+                    accepted: true,
+                    sender,
+                    log_length: 3,
+                }))] if recipient == "node1" && sender == "node0"
+            ),
+            "unexpected output: {:?}",
+            out
+        );
     }
 }

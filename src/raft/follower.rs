@@ -132,6 +132,7 @@ impl Follower {
 
         let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
 
+        info!("Truncating to {}", prev_log_index);
         raft.log_storage.truncate(prev_log_index);
         for entry in log_entries {
             raft.prev_log_index = raft.log_storage.append(entry);
@@ -145,7 +146,7 @@ impl Follower {
                 term: suggested_term,
                 accepted,
                 sender: raft.own_id.clone(),
-                log_length: 0, // todo: insert real log length
+                log_length: raft.prev_log_index,
             },
         ));
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };

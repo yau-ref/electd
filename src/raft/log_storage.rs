@@ -36,15 +36,11 @@ impl LogStorage for MemLogStorage {
 
     fn truncate(&mut self, from_index: LogIndex) {
         let mut entries = self.entries.lock().unwrap();
-        entries.truncate(from_index.saturating_sub(1) as usize);
+        entries.truncate(from_index as usize);
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry> {
-        self.entries
-            .lock()
-            .unwrap()
-            .get(index.saturating_sub(1) as usize)
-            .cloned()
+        self.entries.lock().unwrap().get(index as usize).cloned()
     }
 
     fn entries(&self, from_index: LogIndex) -> Vec<Entry> {
@@ -52,12 +48,40 @@ impl LogStorage for MemLogStorage {
             .lock()
             .unwrap()
             .iter()
-            .skip(from_index.saturating_sub(1) as usize)
+            .skip(from_index as usize)
             .cloned()
             .collect()
     }
 
     fn last_index(&self) -> LogIndex {
         self.entries.lock().unwrap().len() as LogIndex
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::raft::log_storage::{LogStorage, MemLogStorage};
+    use crate::types::Entry;
+
+    #[test]
+    fn truncate_removes_entries_after_from_index() {
+        let mut storage = MemLogStorage::new();
+        for i in 1..=5 {
+            storage.append(Entry::Set {
+                term: 1,
+                key: format!("key{}", i),
+                value: i.to_string(),
+            });
+        }
+
+        storage.truncate(3);
+
+        assert_eq!(storage.last_index(), 3);
+        let keys: Vec<String> = storage
+            .entries(0)
+            .into_iter()
+            .map(|Entry::Set { key, .. }| key)
+            .collect();
+        assert_eq!(keys, vec!["key1", "key2", "key3"]);
     }
 }

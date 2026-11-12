@@ -99,4 +99,40 @@ mod tests {
             )));
         }
     }
+
+    #[test]
+    fn leader_sets_sent_length_on_append_response() {
+        let term = 1;
+        let (mut raft, _) = test_raft(2);
+
+        let (new_state, out) = Leader { term }.act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".to_string(),
+                term,
+                accepted: true,
+                log_length: 3,
+            }),
+        );
+
+        assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
+        assert!(out.is_empty());
+        assert_eq!(raft.sent_length.get("node1"), Some(&3));
+        // other peers keep their value
+        assert_eq!(raft.sent_length.get("node2"), Some(&0));
+
+        let (_, out) = Leader { term }.act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node2".to_string(),
+                term,
+                accepted: true,
+                log_length: 1,
+            }),
+        );
+
+        assert!(out.is_empty());
+        assert_eq!(raft.sent_length.get("node1"), Some(&3));
+        assert_eq!(raft.sent_length.get("node2"), Some(&1));
+    }
 }

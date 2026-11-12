@@ -46,7 +46,7 @@ async fn main() {
 
     let (output_sender, node_output_handler) = node_udp_output(node_socket, &nodes);
 
-    let storage = MemLogStorage {};
+    let storage = MemLogStorage::new();
 
     let mut raft = Raft::new(
         &cfg,

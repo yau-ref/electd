@@ -1,6 +1,8 @@
 use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
+
+use crate::raft::log_storage::LogIndex;
 pub type Term = u32;
 pub type NodeId = String;
 
@@ -35,9 +37,9 @@ pub enum RaftMsg {
 pub struct AppendRequest {
     pub leader_id: NodeId,
     pub term: Term,
-    pub prev_log_index: u32,
+    pub prev_log_index: LogIndex,
     pub prev_log_term: Term,
-    pub commit_index: u32,
+    pub commit_index: LogIndex,
     pub log_entries: Vec<Entry>,
 }
 

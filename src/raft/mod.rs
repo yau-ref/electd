@@ -7,6 +7,7 @@ pub mod log_storage;
 #[cfg(test)]
 mod test_utils;
 
+use crate::raft::log_storage::LogIndex;
 use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
@@ -26,9 +27,9 @@ use tokio_stream::wrappers::{IntervalStream, ReceiverStream};
 // election timeout is a random value between 150ms and 300ms
 // which serves two purposes: start election when no heartbeat come from leader and
 // to restart an ongoing election if it takes too long
-const ELECTION_TIMEOUT_MIN_MILLIS: usize = 1500; // 150ms in the paper
-const ELECTION_TIMEOUT_MAX_MILLIS: usize = 3000; // 300ms in the paper
-const HEARTBEAT_MILLIS: u64 = 300; // supposed to be /10 of election timeout
+const ELECTION_TIMEOUT_MIN_MILLIS: usize = 5000; // 150ms in the paper
+const ELECTION_TIMEOUT_MAX_MILLIS: usize = 6000; // 300ms in the paper
+const HEARTBEAT_MILLIS: u64 = 3000; // supposed to be /10 of election timeout
 
 pub struct Node {
     pub id: NodeId,
@@ -39,7 +40,7 @@ pub struct Raft<S: LogStorage> {
     peers: Vec<NodeId>,
     // log
     sent_length: std::collections::HashMap<NodeId, u64>,
-    prev_log_index: u32,
+    prev_log_index: LogIndex,
     prev_log_term: Term,
 
     // todo: might need mutex here

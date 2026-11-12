@@ -3,7 +3,7 @@ use super::*;
 impl Follower {
     pub(super) fn act<S: LogStorage>(
         self,
-        raft: &Raft<S>,
+        raft: &mut Raft<S>,
         event: Event,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
@@ -27,6 +27,7 @@ impl Follower {
         raft: &Raft<S>,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
+        info!("Current log = {:?}", raft.log_storage.entries(0));
         // todo: don't like this casting
         if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
             let new_term = self.term + 1;
@@ -104,7 +105,7 @@ impl Follower {
 
     fn on_append_request<S: LogStorage>(
         self,
-        raft: &Raft<S>,
+        raft: &mut Raft<S>,
         req: AppendRequest,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
@@ -112,7 +113,9 @@ impl Follower {
             leader_id: sender,
             term: suggested_term,
             log_entries,
-            ..
+            prev_log_index,
+            prev_log_term: _prev_log_term, // todo: check it
+            commit_index: _commit_index,
         } = req;
 
         let state = if suggested_term > self.term {
@@ -129,11 +132,12 @@ impl Follower {
 
         let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
 
-        info!("Got new entries: ");
+        raft.log_storage.truncate(prev_log_index);
         for entry in log_entries {
-            // raft.entries.entries.push(entry);
-            info!("Entry = {:?}", entry);
+            raft.prev_log_index = raft.log_storage.append(entry);
         }
+
+        raft.prev_log_term = suggested_term;
 
         let response = NodeOutput::One((
             sender,
@@ -169,7 +173,7 @@ mod tests {
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() {
         let term = 0;
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
         let now = Instant::now();
 
         let (new_state, out) = Follower {
@@ -178,7 +182,7 @@ mod tests {
             leader_id: Some("node1".to_string()),
             voted_for: None,
         }
-        .act(&raft, Event::Tick, now);
+        .act(&mut raft, Event::Tick, now);
 
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.is_empty());
@@ -191,7 +195,7 @@ mod tests {
             leader_id: Some("node1".to_string()),
             voted_for: None,
         }
-        .act(&raft, Event::Tick, now);
+        .act(&mut raft, Event::Tick, now);
 
         assert!(matches!(
             new_state,
@@ -208,7 +212,7 @@ mod tests {
 
     #[test]
     fn follower_grants_vote_request_for_newer_term() {
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -218,7 +222,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node1".to_string(),
@@ -237,7 +241,7 @@ mod tests {
 
     #[test]
     fn follower_refuses_vote_request_for_older_term() {
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -247,7 +251,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 0,
                 candidate_id: "node1".to_string(),
@@ -266,7 +270,7 @@ mod tests {
 
     #[test]
     fn follower_declines_vote_request_after_voting_for_another_node() {
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -276,7 +280,7 @@ mod tests {
             voted_for: Some("node1".to_string()),
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node2".to_string(),

@@ -52,7 +52,6 @@ impl Leader {
         raft: &mut Raft<S>,
         cmd: AppCommand,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
-        info!("Received cmd {:?}", cmd);
         match cmd {
             AppCommand::Put { key, value } => {
                 let entry = Entry::Set {

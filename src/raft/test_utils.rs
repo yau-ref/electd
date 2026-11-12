@@ -9,7 +9,7 @@ use crate::{
 pub struct StubLogStorage {}
 
 impl LogStorage for StubLogStorage {
-    fn append(&self, _entry: crate::types::Entry) -> u32 {
+    fn append(&self, _entry: crate::types::Entry) -> LogIndex {
         0
     }
 
@@ -17,7 +17,7 @@ impl LogStorage for StubLogStorage {
         None
     }
 
-    fn entries(&mut self, from_index: LogIndex) -> Vec<Entry> {
+    fn entries(&self, from_index: LogIndex) -> Vec<Entry> {
         vec![]
     }
 

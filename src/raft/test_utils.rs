@@ -2,17 +2,23 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
-    raft::{LogStorage, NodeOutput, Raft, event_stream},
-    types::Event,
+    raft::{LogStorage, NodeOutput, Raft, event_stream, log_storage::LogIndex},
+    types::{Entry, Event},
 };
 
 pub struct StubLogStorage {}
 
 impl LogStorage for StubLogStorage {
-    fn append(&self, _entry: crate::types::Entry) {}
+    fn append(&self, _entry: crate::types::Entry) -> u32 {
+        0
+    }
 
     fn entry(&self, _index: u64) -> Option<crate::types::Entry> {
         None
+    }
+
+    fn entries(&mut self, from_index: LogIndex) -> Vec<Entry> {
+        vec![]
     }
 
     fn last_index(&self) -> u64 {

@@ -13,6 +13,7 @@ use futures::{StreamExt, stream::BoxStream};
 use log::{Log, error, info};
 use log_storage::LogStorage;
 use rand;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
@@ -36,7 +37,11 @@ pub struct Node {
 
 pub struct Raft<S: LogStorage> {
     peers: Vec<NodeId>,
+    // log
     sent_length: std::collections::HashMap<NodeId, u64>,
+    prev_log_index: u32,
+    prev_log_term: Term,
+
     // todo: might need mutex here
     own_id: NodeId,
     election_timeout: usize,
@@ -166,28 +171,29 @@ impl<S: LogStorage> Raft<S> {
         output: mpsc::Sender<NodeOutput>,
         log_storage: S,
     ) -> Self {
-        let peers = cfg
+        let peers: Vec<String> = cfg
             .nodes
             .iter()
             .map(|(node_id, _)| node_id.clone()) // todo: reconsider cloning
             .filter(|node_id| **node_id != cfg.id)
             .collect();
-
+        let sent_length: HashMap<NodeId, u64> =
+            peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         let ticks = tick_stream().map(|_| Event::Tick);
-
         let events: EventStream =
             futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs)).boxed();
-
         Raft {
-            own_id: cfg.id.clone(),
             peers,
-            sent_length: std::collections::HashMap::new(),
+            log_storage,
+            sent_length,
+            own_id: cfg.id.clone(),
             election_timeout: rand::random_range(
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
             events: events,
             output: output,
-            log_storage,
+            prev_log_index: 0,
+            prev_log_term: 0,
         }
     }
 
@@ -200,14 +206,18 @@ impl<S: LogStorage> Raft<S> {
         output: mpsc::Sender<NodeOutput>,
         log_storage: S,
     ) -> Self {
+        let sent_length: HashMap<NodeId, u64> =
+            peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         Raft {
-            own_id: node_id,
             peers,
-            sent_length: std::collections::HashMap::new(),
-            election_timeout: 1000,
-            events: futures::stream::select(app_msgs, node_msgs).boxed(),
             output,
             log_storage,
+            sent_length,
+            own_id: node_id,
+            election_timeout: 1000,
+            events: futures::stream::select(app_msgs, node_msgs).boxed(),
+            prev_log_index: 0,
+            prev_log_term: 0,
         }
     }
 

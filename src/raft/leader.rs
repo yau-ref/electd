@@ -23,44 +23,48 @@ impl Leader {
     }
 
     fn on_tick<S: LogStorage>(self, raft: &mut Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
-        // todo: move this ti fn replicate log
-        // todo: use sent_lengt
-        let append_request = RaftMsg::AppendRequest(AppendRequest {
-            leader_id: raft.own_id.clone(),
-            term: self.term,
-            prev_log_index: 0,
-            prev_log_term: self.term, // todo: log term should be separate entity
-            commit_index: 0,
-            log_entries: vec![], // send actual log entries
-        });
-        (
-            NodeRaftState::Leader(self),
-            vec![NodeOutput::All(append_request)],
-        )
+        let msgs = self.replicate_log(raft);
+        (NodeRaftState::Leader(self), msgs)
+    }
+
+    fn replicate_log<S: LogStorage>(&self, raft: &mut Raft<S>) -> Vec<NodeOutput> {
+        raft.sent_length
+            .iter()
+            .map(|(peer_id, log_length)| {
+                let log_entries = raft.log_storage.entries(*log_length);
+                NodeOutput::One((
+                    peer_id.clone(),
+                    RaftMsg::AppendRequest(AppendRequest {
+                        leader_id: raft.own_id.clone(),
+                        term: self.term,
+                        prev_log_index: raft.prev_log_index,
+                        prev_log_term: raft.prev_log_term,
+                        commit_index: 0,
+                        log_entries,
+                    }),
+                ))
+            })
+            .collect()
     }
 
     fn on_command<S: LogStorage>(
         self,
-        raft: &Raft<S>,
+        raft: &mut Raft<S>,
         cmd: AppCommand,
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         info!("Received cmd {:?}", cmd);
         match cmd {
             AppCommand::Put { key, value } => {
-                let append = RaftMsg::AppendRequest(AppendRequest {
-                    leader_id: raft.own_id.clone(),
+                let entry = Entry::Set {
                     term: self.term,
-                    prev_log_index: 0,
-                    prev_log_term: 0,
-                    commit_index: 0,
-                    log_entries: vec![Entry::Set {
-                        term: self.term,
-                        key: key,
-                        value: value,
-                    }],
-                });
-                let append = NodeOutput::All(append);
-                (NodeRaftState::Leader(self), vec![append])
+                    key,
+                    value,
+                };
+                raft.prev_log_index = raft.log_storage.append(entry);
+                raft.prev_log_term = self.term;
+
+                let msgs = self.replicate_log(raft);
+                (NodeRaftState::Leader(self), msgs)
             }
         }
     }
@@ -82,13 +86,18 @@ mod tests {
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // send exactly one heartbeat to others
-        assert!(matches!(
-            out.as_slice(),
-            [NodeOutput::All(RaftMsg::AppendRequest(AppendRequest {
-                leader_id,
-                term: message_term,
-                ..
-            }))] if leader_id == "node0" && *message_term == term
-        ))
+
+        // todo: there should be easier way to macke this check
+        assert_eq!(out.len(), raft.peers.len());
+        for expected_peer_id in &raft.peers {
+            assert!(out.iter().any(|output| matches!(
+                output,
+                NodeOutput::One((peer_id, RaftMsg::AppendRequest(AppendRequest {
+                    leader_id,
+                    term: message_term,
+                    ..
+                }))) if peer_id == expected_peer_id && leader_id == "node0" && *message_term == term
+            )));
+        }
     }
 }

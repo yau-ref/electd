@@ -37,7 +37,7 @@ impl LogStorage for MemLogStorage {
 
     fn truncate(&mut self, from_index: LogIndex) {
         let mut entries = self.entries.lock().unwrap();
-        entries.truncate(from_index as usize);
+        entries.truncate(1 + from_index as usize);
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry> {

@@ -138,10 +138,7 @@ impl Follower {
             self
         };
 
-        let local_prev_log_term = log_len
-            .checked_sub(1)
-            .and_then(|i| raft.log_storage.term(i))
-            .unwrap_or(0);
+        let local_prev_log_term = raft.log_storage.prefix_term(log_len).unwrap_or(0);
 
         let log_ok = (raft.log_storage.len() >= log_len)
             && (log_len == 0 || local_prev_log_term == suggested_prev_log_term);

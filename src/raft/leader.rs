@@ -35,10 +35,7 @@ impl Leader {
             .map(|(peer_id, log_length)| {
                 let log_len = (*log_length).min(raft.log_storage.len());
                 let log_entries = raft.log_storage.entries(log_len);
-                let prev_log_term = log_len
-                    .checked_sub(1)
-                    .and_then(|i| raft.log_storage.term(i))
-                    .unwrap_or(0);
+                let prev_log_term = raft.log_storage.prefix_term(log_len).unwrap_or(0);
 
                 NodeOutput::One((
                     peer_id.clone(),

@@ -9,6 +9,12 @@ pub trait LogStorage {
     fn entries(&self, from_index: LogIndex) -> Vec<Entry>;
     fn len(&self) -> LogIndex;
     fn term(&self, index: LogIndex) -> Option<Term>;
+
+    /// Term of the last entry among the first `len` entries.
+    /// None if `len == 0` or the log is shorter than `len`.
+    fn prefix_term(&self, len: LogIndex) -> Option<Term> {
+        len.checked_sub(1).and_then(|i| self.term(i))
+    }
 }
 pub struct MemLogStorage {
     entries: std::sync::Mutex<Vec<Entry>>,

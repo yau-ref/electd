@@ -18,10 +18,17 @@ impl Leader {
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
                 raft.sent_length.insert(sender, log_length);
-                if accepted {
-                    self.commit_log(raft);
-                }
-                (NodeRaftState::Leader(self), vec![])
+                let committed = if accepted {
+                    self.commit_log(raft)
+                } else {
+                    vec![]
+                };
+                let out = if committed.is_empty() {
+                    vec![]
+                } else {
+                    vec![NodeOutput::Committed(committed)]
+                };
+                (NodeRaftState::Leader(self), out)
             }
             Event::Msg(_) => (NodeRaftState::Leader(self), vec![]),
             Event::Command(cmd) => self.on_command(raft, cmd),
@@ -63,22 +70,35 @@ impl Leader {
             .collect()
     }
 
-    fn commit_log<C: Command, S: LogStorage<C>>(&self, raft: &mut Raft<C, S>) {
+    /// Commits what a majority has and returns the newly committed commands.
+    fn commit_log<C: Command, S: LogStorage<C>>(&self, raft: &mut Raft<C, S>) -> Vec<C> {
         let mut lengths: Vec<_> = raft.sent_length.values().copied().collect();
         lengths.push(raft.log_storage.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
 
         // value at index n/2 is held by at least n/2 + 1 nodes
         let majority_len = lengths[lengths.len() / 2];
+        let old_committed = raft.log_storage.committed();
 
         // only commit entries from the current term.
         // entries from earlier terms get committed automatically
         // when (if) messages from current term get committed
-        if majority_len > raft.log_storage.committed()
+        if majority_len > old_committed
             && raft.log_storage.prefix_term(majority_len) == Some(self.term)
         {
             info!("Comitting! {}", majority_len);
             raft.log_storage.commit(majority_len);
+            raft.log_storage
+                .entries(old_committed)
+                .into_iter()
+                .take((majority_len - old_committed) as usize)
+                .filter_map(|entry| match entry.payload {
+                    Payload::Command(cmd) => Some(cmd),
+                    Payload::Noop => None,
+                })
+                .collect()
+        } else {
+            vec![]
         }
     }
 
@@ -100,8 +120,10 @@ impl Leader {
 
 #[cfg(test)]
 mod tests {
+    use crate::kv::KvCommand;
     use crate::raft::NodeOutput;
-    use crate::raft::test_utils::test_raft;
+    use crate::raft::log_storage::LogStorage;
+    use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
     use crate::stm::{Leader, NodeRaftState};
     use crate::types::{AppendRequest, Event, RaftMsg};
 
@@ -163,5 +185,60 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(raft.sent_length.get("node1"), Some(&3));
         assert_eq!(raft.sent_length.get("node2"), Some(&1));
+    }
+
+    #[test]
+    fn leader_outputs_committed_commands_on_majority() {
+        let term = 1;
+        let (mut raft, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term));
+        raft.log_storage.append(set_entry(term, "a", "1"));
+        raft.log_storage.append(set_entry(term, "b", "2"));
+
+        // leader + node1 have all 3 entries: that is a majority of 3 nodes
+        let (_, out) = Leader { term }.act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".to_string(),
+                term,
+                accepted: true,
+                log_length: 3,
+            }),
+        );
+
+        let expected = vec![
+            KvCommand::Set {
+                key: "a".to_string(),
+                value: "1".to_string(),
+            },
+            KvCommand::Set {
+                key: "b".to_string(),
+                value: "2".to_string(),
+            },
+        ];
+        // the noop is committed too, but it is not in the output
+        assert!(
+            matches!(
+                out.as_slice(),
+                [NodeOutput::Committed(cmds)] if *cmds == expected
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+        assert_eq!(raft.log_storage.committed(), 3);
+
+        // node2 catches up, but nothing new gets committed
+        let (_, out) = Leader { term }.act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node2".to_string(),
+                term,
+                accepted: true,
+                log_length: 3,
+            }),
+        );
+
+        assert!(out.is_empty(), "unexpected output: {:?}", out);
+        assert_eq!(raft.log_storage.committed(), 3);
     }
 }

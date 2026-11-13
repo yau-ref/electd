@@ -52,6 +52,8 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
 pub enum NodeOutput<C> {
     All(RaftMsg<C>),
     One((NodeId, RaftMsg<C>)),
+    // commands that just became committed, in log order
+    Committed(Vec<C>),
 }
 
 fn tick_stream() -> IntervalStream {
@@ -98,6 +100,10 @@ async fn handle_node_output<C: Command>(
                     Some(node) => send_to_node(&socket, &msg, node).await,
                     None => error!("Cannot send msg to unknown node {}", node_id),
                 }
+            }
+            NodeOutput::Committed(cmds) => {
+                // todo: apply to the state machine
+                debug!("Committed {:?}", cmds);
             }
         }
     }

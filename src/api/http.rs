@@ -8,7 +8,7 @@ use tokio;
 use tokio::sync::mpsc;
 
 use crate::kv::KvCommand;
-use crate::types::{Event, RaftMsg};
+use crate::types::Event;
 
 struct Context {
     sender: mpsc::Sender<Event<KvCommand>>,
@@ -29,26 +29,14 @@ pub async fn start_http_api(
 
     let router = axum::Router::new()
         .route("/status", get(status))
-        .route("/voteresponse", post(message))
-        .route("/set", post(set))
+        .route("/push", post(push))
         .with_state(state);
     let full_addr = format!("{}:{}", addr, port);
     let listener = tokio::net::TcpListener::bind(full_addr).await?;
     axum::serve(listener, router).await
 }
 
-async fn message(State(ctx): State<Arc<Context>>, body: String) -> String {
-    let _ = ctx
-        .sender
-        .send(Event::Msg(RaftMsg::VoteRequest {
-            candidate_id: "123".to_string(),
-            term: 0,
-        }))
-        .await;
-    format!("Received {}", body)
-}
-
-async fn set(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {
+async fn push(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {
     let _ = ctx
         .sender
         .send(Event::Command(KvCommand::Set {
@@ -56,7 +44,7 @@ async fn set(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> 
             value: params.value,
         }))
         .await;
-    "ok"
+    "OK"
 }
 
 async fn status() -> &'static str {

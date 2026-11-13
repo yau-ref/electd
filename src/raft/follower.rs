@@ -12,7 +12,16 @@ impl Follower {
             Event::Msg(RaftMsg::VoteRequest {
                 term: suggested_term,
                 candidate_id,
-            }) => self.on_vote_request(suggested_term, candidate_id, now),
+                log_length,
+                log_term,
+            }) => self.on_vote_request(
+                raft,
+                suggested_term,
+                candidate_id,
+                now,
+                log_length,
+                log_term,
+            ),
             Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(raft, req, now),
             Event::Msg(_) => (NodeRaftState::Follower(self), vec![]),
             Event::Command(cmd) => {
@@ -43,6 +52,8 @@ impl Follower {
                 "No leader for too long, starting election, term = {}",
                 new_term
             );
+            let log_length = raft.log_storage.len();
+            let log_term = raft.log_storage.prefix_term(log_length).unwrap_or(0);
             (
                 NodeRaftState::Candidate(Candidate {
                     term: new_term,
@@ -52,6 +63,8 @@ impl Follower {
                 vec![NodeOutput::All(RaftMsg::VoteRequest {
                     term: new_term,
                     candidate_id: raft.own_id.clone(),
+                    log_length,
+                    log_term,
                 })],
             )
         } else {
@@ -59,11 +72,14 @@ impl Follower {
         }
     }
 
-    fn on_vote_request<C>(
+    fn on_vote_request<C: Command, S: LogStorage<C>>(
         self,
+        raft: &Raft<C, S>,
         suggested_term: Term,
         candidate_id: NodeId,
         now: Instant,
+        log_length: u64,
+        log_term: Term,
     ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         let voted_for = if suggested_term > self.term {
             None
@@ -72,8 +88,10 @@ impl Follower {
         };
         let term = suggested_term.max(self.term);
 
-        // todo: impl this
-        let log_ok = true;
+        let local_log_length = raft.log_storage.len();
+        let local_log_term = raft.log_storage.prefix_term(local_log_length).unwrap_or(0);
+        let log_ok = log_term > local_log_term
+            || (log_term == local_log_term && log_length >= local_log_length);
 
         let agreed = suggested_term == term
             && log_ok
@@ -122,7 +140,7 @@ impl Follower {
             term: sender_term,
             log_entries,
             log_prefix_len,
-            log_prefix_term, // todo: check it
+            log_prefix_term,
             commit_index: _commit_index,
         } = req;
 
@@ -185,9 +203,6 @@ impl Follower {
         }
         let log_len = raft.log_storage.len();
         let suffix_len = log_entries.len() as u64;
-        // The follower may already have some of the sent entries.
-        // Compare the last entry present in both logs:
-        // if the terms match, all earlier entries match too (Log Matching).
         if log_len > log_prefix_len {
             let last_common = log_len.min(log_prefix_len + suffix_len) - 1;
             let sent_term = log_entries[(last_common - log_prefix_len) as usize].term;
@@ -203,8 +218,6 @@ impl Follower {
         }
     }
 }
-
-// todo: add tests here, consider how to handle Instant
 
 #[cfg(test)]
 mod tests {
@@ -252,6 +265,8 @@ mod tests {
             [NodeOutput::All(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id,
+                log_length: 0,
+                log_term: 0,
             })] if candidate_id == "node0"
         ));
     }
@@ -272,6 +287,8 @@ mod tests {
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node1".to_string(),
+                log_length: 0,
+                log_term: 0,
             }),
             now,
         );
@@ -301,6 +318,8 @@ mod tests {
             Event::Msg(RaftMsg::VoteRequest {
                 term: 0,
                 candidate_id: "node1".to_string(),
+                log_length: 0,
+                log_term: 0,
             }),
             now,
         );
@@ -330,6 +349,8 @@ mod tests {
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node2".to_string(),
+                log_length: 0,
+                log_term: 0,
             }),
             now,
         );
@@ -340,6 +361,107 @@ mod tests {
                 term: 1,
                 granted: false,
             }))] if recipient == "node2"
+        ));
+    }
+
+    #[test]
+    fn follower_refuses_vote_when_candidate_last_term_is_older() {
+        let (mut raft, _) = test_raft(2);
+        raft.log_storage.append(set_entry(2, "a", "1"));
+        let now = Instant::now();
+
+        let (_, out) = Follower {
+            term: 2,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 3,
+                candidate_id: "node1".to_string(),
+                // longer log, but its last entry is from an older term
+                log_length: 5,
+                log_term: 1,
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 3,
+                granted: false,
+            }))] if recipient == "node1"
+        ));
+    }
+
+    #[test]
+    fn follower_refuses_vote_when_candidate_log_is_shorter() {
+        let (mut raft, _) = test_raft(2);
+        raft.log_storage.append(set_entry(1, "a", "1"));
+        raft.log_storage.append(set_entry(1, "b", "2"));
+        let now = Instant::now();
+
+        let (_, out) = Follower {
+            term: 2,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 3,
+                candidate_id: "node1".to_string(),
+                // same last term, but one entry shorter
+                log_length: 1,
+                log_term: 1,
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 3,
+                granted: false,
+            }))] if recipient == "node1"
+        ));
+    }
+
+    #[test]
+    fn follower_grants_vote_when_candidate_last_term_is_newer() {
+        let (mut raft, _) = test_raft(2);
+        raft.log_storage.append(set_entry(1, "a", "1"));
+        raft.log_storage.append(set_entry(1, "b", "2"));
+        let now = Instant::now();
+
+        let (_, out) = Follower {
+            term: 2,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 3,
+                candidate_id: "node1".to_string(),
+                // shorter log, but its last entry is from a newer term
+                log_length: 1,
+                log_term: 2,
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 3,
+                granted: true,
+            }))] if recipient == "node1"
         ));
     }
 

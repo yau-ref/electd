@@ -25,6 +25,8 @@ pub enum RaftMsg<C> {
     VoteRequest {
         candidate_id: NodeId,
         term: Term,
+        log_length: u64,
+        log_term: Term,
     },
     VoteResponse {
         term: Term,

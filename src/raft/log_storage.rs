@@ -7,7 +7,8 @@ pub trait LogStorage {
     fn truncate(&mut self, from_index: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry>;
     fn entries(&self, from_index: LogIndex) -> Vec<Entry>;
-    fn last_index(&self) -> LogIndex;
+    fn len(&self) -> LogIndex;
+    fn term(&self, index: LogIndex) -> Option<Term>;
 }
 pub struct MemLogStorage {
     entries: std::sync::Mutex<Vec<Entry>>,
@@ -53,8 +54,12 @@ impl LogStorage for MemLogStorage {
             .collect()
     }
 
-    fn last_index(&self) -> LogIndex {
+    fn len(&self) -> LogIndex {
         self.entries.lock().unwrap().len() as LogIndex
+    }
+
+    fn term(&self, index: LogIndex) -> Option<Term> {
+        self.entry(index).map(|Entry::Set { term, .. }| term)
     }
 }
 
@@ -76,7 +81,7 @@ mod tests {
 
         storage.truncate(3);
 
-        assert_eq!(storage.last_index(), 3);
+        assert_eq!(storage.len(), 3);
         let keys: Vec<String> = storage
             .entries(0)
             .into_iter()

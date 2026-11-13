@@ -122,7 +122,7 @@ impl Follower {
             term: suggested_term,
             log_entries,
             prev_log_index,
-            prev_log_term: _prev_log_term, // todo: check it
+            prev_log_term, // todo: check it
             commit_index: _commit_index,
         } = req;
 
@@ -138,19 +138,38 @@ impl Follower {
             self
         };
 
-        let accepted = suggested_term == state.term && state.leader_id.as_ref() == Some(&sender);
+        let a_prev_log_term = match raft.log_storage.term(prev_log_index) {
+            Some(term) => term,
+            None => 0,
+        };
 
-        info!(
-            "truncating log with last_index={} to {}",
-            raft.log_storage.last_index(),
-            prev_log_index + 1
+        let log_ok = (raft.log_storage.len() >= prev_log_index)
+            && (prev_log_index == 0 || a_prev_log_term == prev_log_term); // todo: check log term of entry, not the last one
+
+        println!(
+            "XXXX raft.log_storage.len()={}; prev_log_index={}, a_prev_log_term={}, prev_log_term={}",
+            raft.log_storage.len(),
+            prev_log_index,
+            a_prev_log_term,
+            prev_log_term
         );
-        raft.log_storage.truncate(prev_log_index);
-        for entry in log_entries {
-            raft.prev_log_index = raft.log_storage.append(entry);
-        }
+        // todo: double check it
+        let accepted = suggested_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
 
-        raft.prev_log_term = suggested_term;
+        if accepted {
+            info!(
+                "truncating log of len {} to {}",
+                raft.log_storage.len(),
+                prev_log_index + 1
+            );
+            raft.log_storage.truncate(prev_log_index);
+            for entry in log_entries {
+                raft.prev_log_index = raft.log_storage.append(entry);
+            }
+            raft.prev_log_term = suggested_term;
+        } else {
+            info!("Rejecting append!");
+        }
 
         let response = NodeOutput::One((
             sender,

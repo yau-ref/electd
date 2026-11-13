@@ -43,6 +43,7 @@ impl Follower {
             .map(|entry| format!("{:?}", entry))
             .collect::<Vec<_>>()
             .join("\n");
+        info!("Current committed {}", raft.log_storage.committed());
         info!("Current log entries:\n{}", log);
 
         // todo: don't like this casting

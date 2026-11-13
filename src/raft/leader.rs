@@ -11,10 +11,16 @@ impl Leader {
         match event {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
-                sender, log_length, ..
+                sender,
+                log_length,
+                accepted,
+                ..
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
                 raft.sent_length.insert(sender, log_length);
+                if accepted {
+                    self.commit_log(raft);
+                }
                 (NodeRaftState::Leader(self), vec![])
             }
             Event::Msg(_) => (NodeRaftState::Leader(self), vec![]),
@@ -55,6 +61,25 @@ impl Leader {
                 ))
             })
             .collect()
+    }
+
+    fn commit_log<C: Command, S: LogStorage<C>>(&self, raft: &mut Raft<C, S>) {
+        let mut lengths: Vec<_> = raft.sent_length.values().copied().collect();
+        lengths.push(raft.log_storage.len()); // need to check leaders own log too
+        lengths.sort_unstable_by(|a, b| b.cmp(a));
+
+        // value at index n/2 is held by at least n/2 + 1 nodes
+        let majority_len = lengths[lengths.len() / 2];
+
+        // only commit entries from the current term.
+        // entries from earlier terms get committed automatically
+        // when (if) messages from current term get committed
+        if majority_len > raft.log_storage.committed()
+            && raft.log_storage.prefix_term(majority_len) == Some(self.term)
+        {
+            info!("Comitting! {}", majority_len);
+            raft.log_storage.commit(majority_len);
+        }
     }
 
     fn on_command<C: Command, S: LogStorage<C>>(

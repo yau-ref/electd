@@ -46,16 +46,16 @@ impl Leader {
                 let log_prefix_len = (*log_length).min(raft.log_storage.len());
                 let log_entries = raft.log_storage.entries(log_prefix_len);
                 let log_prefix_term = raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0);
+                let commit_index = raft.log_storage.committed();
 
                 NodeOutput::One((
                     peer_id.clone(),
                     RaftMsg::AppendRequest(AppendRequest {
                         leader_id: raft.own_id.clone(),
                         term: self.term,
-                        // todo: here need to substitude values for this peer
                         log_prefix_len,
                         log_prefix_term,
-                        commit_index: 0,
+                        commit_index,
                         log_entries,
                     }),
                 ))

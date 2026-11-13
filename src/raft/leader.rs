@@ -1,15 +1,13 @@
-use std::ops::Index;
-
 use log::debug;
 
 use super::*;
 
 impl Leader {
-    pub(super) fn act<S: LogStorage>(
+    pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
-        raft: &mut Raft<S>,
-        event: Event,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+        raft: &mut Raft<C, S>,
+        event: Event<C>,
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         match event {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
@@ -24,12 +22,18 @@ impl Leader {
         }
     }
 
-    fn on_tick<S: LogStorage>(self, raft: &mut Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_tick<C: Command, S: LogStorage<C>>(
+        self,
+        raft: &mut Raft<C, S>,
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         let msgs = self.replicate_log(raft);
         (NodeRaftState::Leader(self), msgs)
     }
 
-    fn replicate_log<S: LogStorage>(&self, raft: &mut Raft<S>) -> Vec<NodeOutput> {
+    fn replicate_log<C: Command, S: LogStorage<C>>(
+        &self,
+        raft: &mut Raft<C, S>,
+    ) -> Vec<NodeOutput<C>> {
         raft.sent_length
             .iter()
             .map(|(peer_id, log_length)| {
@@ -53,24 +57,19 @@ impl Leader {
             .collect()
     }
 
-    fn on_command<S: LogStorage>(
+    fn on_command<C: Command, S: LogStorage<C>>(
         self,
-        raft: &mut Raft<S>,
-        cmd: AppCommand,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
-        match cmd {
-            AppCommand::Put { key, value } => {
-                let entry = Entry::Set {
-                    term: self.term,
-                    key,
-                    value,
-                };
-                raft.log_storage.append(entry);
+        raft: &mut Raft<C, S>,
+        cmd: C,
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+        let entry = Entry {
+            term: self.term,
+            payload: Payload::Command(cmd),
+        };
+        raft.log_storage.append(entry);
 
-                let msgs = self.replicate_log(raft);
-                (NodeRaftState::Leader(self), msgs)
-            }
-        }
+        let msgs = self.replicate_log(raft);
+        (NodeRaftState::Leader(self), msgs)
     }
 }
 

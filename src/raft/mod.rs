@@ -35,7 +35,7 @@ pub struct Node {
     pub addr: SocketAddr,
 }
 
-pub struct Raft<S: LogStorage> {
+pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
     // log
     sent_length: std::collections::HashMap<NodeId, u64>,
@@ -43,15 +43,15 @@ pub struct Raft<S: LogStorage> {
     // todo: might need mutex here
     own_id: NodeId,
     election_timeout: usize,
-    events: EventStream,
+    events: EventStream<C>,
     log_storage: S,
-    output: mpsc::Sender<NodeOutput>,
+    output: mpsc::Sender<NodeOutput<C>>,
 }
 
 #[derive(Debug)]
-pub enum NodeOutput {
-    All(RaftMsg),
-    One((NodeId, RaftMsg)),
+pub enum NodeOutput<C> {
+    All(RaftMsg<C>),
+    One((NodeId, RaftMsg<C>)),
 }
 
 fn tick_stream() -> IntervalStream {
@@ -60,7 +60,7 @@ fn tick_stream() -> IntervalStream {
     IntervalStream::new(interval)
 }
 
-pub type EventStream = BoxStream<'static, Event>;
+pub type EventStream<C> = BoxStream<'static, Event<C>>;
 
 pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
     // todo: replace magic number
@@ -69,22 +69,22 @@ pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
     (sender, ReceiverStream::new(receiver))
 }
 
-pub fn node_udp_output(
+pub fn node_udp_output<C: Command>(
     socket: Arc<UdpSocket>,
     nodes: &Vec<Node>,
 ) -> (
-    mpsc::Sender<NodeOutput>,
+    mpsc::Sender<NodeOutput<C>>,
     impl Future<Output = Result<(), std::io::Error>>,
 ) {
-    let (node_output, node_output_stream) = event_stream::<NodeOutput>();
+    let (node_output, node_output_stream) = event_stream::<NodeOutput<C>>();
     let out_hanlder = handle_node_output(socket, nodes, node_output_stream);
     (node_output, out_hanlder)
 }
 
-async fn handle_node_output(
+async fn handle_node_output<C: Command>(
     socket: Arc<UdpSocket>,
     nodes: &Vec<Node>,
-    mut node_output_stream: ReceiverStream<NodeOutput>,
+    mut node_output_stream: ReceiverStream<NodeOutput<C>>,
 ) -> Result<(), std::io::Error> {
     while let Some(out) = node_output_stream.next().await {
         match out {
@@ -105,7 +105,7 @@ async fn handle_node_output(
     Ok(())
 }
 
-async fn send_to_node(socket: &Arc<UdpSocket>, msg: &RaftMsg, node: &Node) {
+async fn send_to_node<C: Command>(socket: &Arc<UdpSocket>, msg: &RaftMsg<C>, node: &Node) {
     debug!("Sending msg {} to {}", msg, node.addr);
     // todo: handle err
     let bytes = serde_json::to_vec(msg).unwrap();
@@ -115,26 +115,26 @@ async fn send_to_node(socket: &Arc<UdpSocket>, msg: &RaftMsg, node: &Node) {
         .expect("msg should be sent");
 }
 
-pub fn node_events_stream(
+pub fn node_events_stream<C: Command>(
     socket: Arc<UdpSocket>,
 ) -> (
-    ReceiverStream<Event>,
+    ReceiverStream<Event<C>>,
     impl Future<Output = Result<(), std::io::Error>>,
 ) {
-    let (sender, node_msgs) = event_stream::<Event>();
+    let (sender, node_msgs) = event_stream::<Event<C>>();
     let events_future = node_events(sender, socket);
     (node_msgs, events_future)
 }
 
-async fn node_events(
-    sender: mpsc::Sender<Event>,
+async fn node_events<C: Command>(
+    sender: mpsc::Sender<Event<C>>,
     socket: Arc<UdpSocket>,
 ) -> Result<(), std::io::Error> {
     let mut buf: [u8; 4096] = [0; 4096];
     // todo: consider using tokio_util::sync::CancellationToken to graceful shutdown and error handling
     while let Ok(len) = socket.recv(&mut buf).await {
         // todo: err handle
-        let msg: RaftMsg = serde_json::from_slice(&buf[..len]).unwrap();
+        let msg: RaftMsg<C> = serde_json::from_slice(&buf[..len]).unwrap();
         // todo: err handle
         let _ = sender.send(Event::Msg(msg)).await;
     }
@@ -161,12 +161,12 @@ pub async fn node_socket(cfg: &conf::ElectdConfig) -> UdpSocket {
     udp
 }
 
-impl<S: LogStorage> Raft<S> {
+impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub async fn new(
         cfg: &crate::conf::ElectdConfig,
-        app_msgs: EventStream,
-        node_msgs: EventStream,
-        output: mpsc::Sender<NodeOutput>,
+        app_msgs: EventStream<C>,
+        node_msgs: EventStream<C>,
+        output: mpsc::Sender<NodeOutput<C>>,
         log_storage: S,
     ) -> Self {
         let peers: Vec<String> = cfg
@@ -178,7 +178,7 @@ impl<S: LogStorage> Raft<S> {
         let sent_length: HashMap<NodeId, u64> =
             peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         let ticks = tick_stream().map(|_| Event::Tick);
-        let events: EventStream =
+        let events: EventStream<C> =
             futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs)).boxed();
         Raft {
             peers,
@@ -197,9 +197,9 @@ impl<S: LogStorage> Raft<S> {
     pub fn new_simple(
         node_id: String,
         peers: Vec<String>,
-        app_msgs: EventStream,
-        node_msgs: EventStream,
-        output: mpsc::Sender<NodeOutput>,
+        app_msgs: EventStream<C>,
+        node_msgs: EventStream<C>,
+        output: mpsc::Sender<NodeOutput<C>>,
         log_storage: S,
     ) -> Self {
         let sent_length: HashMap<NodeId, u64> =
@@ -233,9 +233,9 @@ impl<S: LogStorage> Raft<S> {
     fn tick(
         &mut self,
         state: NodeRaftState,
-        event: Event,
+        event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         match state {
             NodeRaftState::Leader(leader) => leader.act(self, event),
             NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
@@ -243,7 +243,7 @@ impl<S: LogStorage> Raft<S> {
         }
     }
 
-    async fn send_output(self: &Self, output: Vec<NodeOutput>) {
+    async fn send_output(self: &Self, output: Vec<NodeOutput<C>>) {
         for out in output {
             // todo: consider using try_send
             // todo: handle err

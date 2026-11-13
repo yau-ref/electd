@@ -2,14 +2,20 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
+    kv::KvCommand,
     raft::{NodeOutput, Raft, event_stream, log_storage::MemLogStorage},
-    types::Event,
+    types::{Entry, Event, Payload, Term},
 };
 
-pub(super) fn test_raft(num_peers: usize) -> (Raft<MemLogStorage>, ReceiverStream<NodeOutput>) {
-    let (_, app_msgs) = event_stream::<Event>();
-    let (_, node_msgs) = event_stream::<Event>();
-    let (output_sender, output) = event_stream::<NodeOutput>();
+pub(super) fn test_raft(
+    num_peers: usize,
+) -> (
+    Raft<KvCommand, MemLogStorage<KvCommand>>,
+    ReceiverStream<NodeOutput<KvCommand>>,
+) {
+    let (_, app_msgs) = event_stream::<Event<KvCommand>>();
+    let (_, node_msgs) = event_stream::<Event<KvCommand>>();
+    let (output_sender, output) = event_stream::<NodeOutput<KvCommand>>();
 
     let peers: Vec<String> = (1..=num_peers)
         .map(|index| format!("node{}", index))
@@ -24,4 +30,15 @@ pub(super) fn test_raft(num_peers: usize) -> (Raft<MemLogStorage>, ReceiverStrea
         MemLogStorage::new(),
     );
     (raft, output)
+}
+
+/// Log entry holding a `Set` command.
+pub(super) fn set_entry(term: Term, key: &str, value: &str) -> Entry<KvCommand> {
+    Entry {
+        term,
+        payload: Payload::Command(KvCommand::Set {
+            key: key.to_string(),
+            value: value.to_string(),
+        }),
+    }
 }

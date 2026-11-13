@@ -1,20 +1,27 @@
-use std::fmt::Display;
+use std::fmt::{Debug, Display};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::raft::log_storage::LogIndex;
 pub type Term = u32;
 pub type NodeId = String;
 
+pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
+
+// Blanket impl: any type with these traits is a Command automatically.
+impl<T> Command for T where T: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
+
 #[derive(Debug)]
-pub enum Event {
+pub enum Event<C> {
     Tick,
-    Msg(RaftMsg),
-    Command(AppCommand),
+    Msg(RaftMsg<C>),
+    // Command from a client to append to the log
+    Command(C),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub enum RaftMsg {
+pub enum RaftMsg<C> {
     VoteRequest {
         candidate_id: NodeId,
         term: Term,
@@ -24,7 +31,7 @@ pub enum RaftMsg {
         granted: bool,
     },
 
-    AppendRequest(AppendRequest),
+    AppendRequest(AppendRequest<C>),
     AppendResponse {
         sender: NodeId,
         term: Term,
@@ -34,33 +41,33 @@ pub enum RaftMsg {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct AppendRequest {
+pub struct AppendRequest<C> {
     pub leader_id: NodeId,
     pub term: Term,
     pub log_prefix_len: LogIndex,
     pub log_prefix_term: Term,
     pub commit_index: LogIndex,
-    pub log_entries: Vec<Entry>,
+    pub log_entries: Vec<Entry<C>>,
 }
 
-#[derive(Debug)]
-pub enum AppCommand {
-    // Commands to append value to the log
-    Put { key: String, value: String },
-}
 // need command index
 // also need last committed index
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Entry {
-    Set {
-        term: Term,
-        key: String,
-        value: String,
-    },
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Entry<C> {
+    pub term: Term,
+    pub payload: Payload<C>,
 }
 
-impl Display for RaftMsg {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Payload<C> {
+    // Created by Raft itself (e.g. by a new leader), not applied to the state machine
+    Noop,
+    // Client command, applied to the state machine once committed
+    Command(C),
+}
+
+impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let x = match self {
             RaftMsg::VoteRequest { term, .. } => format!("{}({})", "VoteRequest", term),

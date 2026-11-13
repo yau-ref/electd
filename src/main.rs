@@ -3,6 +3,7 @@ use std::sync::Arc;
 use config::Config;
 use electd::api::http::start_http_api;
 use electd::conf::ElectdConfig;
+use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::raft::log_storage::MemLogStorage;
 use electd::raft::{
@@ -28,11 +29,11 @@ async fn main() {
     info!("list of nodes: {:?}", cfg.nodes);
     info!("starting api on {}:{}", cfg.address, cfg.port);
 
-    let (app_sender, app_msgs) = event_stream::<Event>();
+    let (app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
 
     let node_socket = Arc::new(node_socket(&cfg).await);
 
-    let (node_msgs, node_input_handler) = node_events_stream(node_socket.clone());
+    let (node_msgs, node_input_handler) = node_events_stream::<KvCommand>(node_socket.clone());
 
     let nodes: Vec<Node> = cfg
         .nodes
@@ -44,9 +45,9 @@ async fn main() {
         })
         .collect();
 
-    let (output_sender, node_output_handler) = node_udp_output(node_socket, &nodes);
+    let (output_sender, node_output_handler) = node_udp_output::<KvCommand>(node_socket, &nodes);
 
-    let storage = MemLogStorage::new();
+    let storage = MemLogStorage::<KvCommand>::new();
 
     let mut raft = Raft::new(
         &cfg,

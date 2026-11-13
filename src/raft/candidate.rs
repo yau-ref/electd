@@ -1,12 +1,12 @@
 use super::*;
 
 impl Candidate {
-    pub(super) fn act<S: LogStorage>(
+    pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
-        raft: &Raft<S>,
-        event: Event,
+        raft: &Raft<C, S>,
+        event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         // todo: reconsider tpye casting
         if now - self.election_started > Duration::from_millis(raft.election_timeout as u64) {
             return self.on_election_timeout(now);
@@ -21,7 +21,7 @@ impl Candidate {
         }
     }
 
-    fn on_election_timeout(self, now: Instant) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_election_timeout<C>(self, now: Instant) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         info!("Restarting elections as timeout reached!");
         (
             NodeRaftState::Follower(Follower {
@@ -34,7 +34,10 @@ impl Candidate {
         )
     }
 
-    fn on_vote_granted<S: LogStorage>(self, raft: &Raft<S>) -> (NodeRaftState, Vec<NodeOutput>) {
+    fn on_vote_granted<C: Command, S: LogStorage<C>>(
+        self,
+        raft: &Raft<C, S>,
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         // todo: remember who sent votes to make sure
         // that no duplicated votes could affect elections
         let total_votes = self.votes_received + 1;

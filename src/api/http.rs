@@ -7,10 +7,11 @@ use serde::Deserialize;
 use tokio;
 use tokio::sync::mpsc;
 
-use crate::types::{AppCommand, Event, RaftMsg};
+use crate::kv::KvCommand;
+use crate::types::{Event, RaftMsg};
 
 struct Context {
-    sender: mpsc::Sender<Event>,
+    sender: mpsc::Sender<Event<KvCommand>>,
 }
 
 #[derive(Deserialize)]
@@ -22,7 +23,7 @@ struct SetParams {
 pub async fn start_http_api(
     addr: &String,
     port: u16,
-    sender: mpsc::Sender<Event>,
+    sender: mpsc::Sender<Event<KvCommand>>,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context { sender });
 
@@ -50,7 +51,7 @@ async fn message(State(ctx): State<Arc<Context>>, body: String) -> String {
 async fn set(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {
     let _ = ctx
         .sender
-        .send(Event::Command(AppCommand::Put {
+        .send(Event::Command(KvCommand::Set {
             key: params.key,
             value: params.value,
         }))

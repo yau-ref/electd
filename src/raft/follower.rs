@@ -1,12 +1,12 @@
 use super::*;
 
 impl Follower {
-    pub(super) fn act<S: LogStorage>(
+    pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
-        raft: &mut Raft<S>,
-        event: Event,
+        raft: &mut Raft<C, S>,
+        event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         match event {
             Event::Tick => self.on_tick(raft, now),
             Event::Msg(RaftMsg::VoteRequest {
@@ -22,11 +22,11 @@ impl Follower {
         }
     }
 
-    fn on_tick<S: LogStorage>(
+    fn on_tick<C: Command, S: LogStorage<C>>(
         self,
-        raft: &Raft<S>,
+        raft: &Raft<C, S>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         let log = raft
             .log_storage
             .entries(0)
@@ -59,12 +59,12 @@ impl Follower {
         }
     }
 
-    fn on_vote_request(
+    fn on_vote_request<C>(
         self,
         suggested_term: Term,
         candidate_id: NodeId,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         let voted_for = if suggested_term > self.term {
             None
         } else {
@@ -111,12 +111,12 @@ impl Follower {
         )
     }
 
-    fn on_append_request<S: LogStorage>(
+    fn on_append_request<C: Command, S: LogStorage<C>>(
         self,
-        raft: &mut Raft<S>,
-        req: AppendRequest,
+        raft: &mut Raft<C, S>,
+        req: AppendRequest<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput>) {
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         let AppendRequest {
             leader_id: sender,
             term: sender_term,
@@ -171,10 +171,10 @@ impl Follower {
         )
     }
 
-    fn append_entries<S: LogStorage>(
-        raft: &mut Raft<S>,
+    fn append_entries<C: Command, S: LogStorage<C>>(
+        raft: &mut Raft<C, S>,
         log_prefix_len: u64,
-        log_entries: Vec<Entry>,
+        log_entries: Vec<Entry<C>>,
     ) {
         if log_entries.is_empty() {
             return;
@@ -186,10 +186,8 @@ impl Follower {
         // if the terms match, all earlier entries match too (Log Matching).
         if log_len > log_prefix_len {
             let last_common = log_len.min(log_prefix_len + suffix_len) - 1;
-            let Entry::Set {
-                term: sent_term, ..
-            } = &log_entries[(last_common - log_prefix_len) as usize];
-            if raft.log_storage.term(last_common) != Some(*sent_term) {
+            let sent_term = log_entries[(last_common - log_prefix_len) as usize].term;
+            if raft.log_storage.term(last_common) != Some(sent_term) {
                 info!("truncating log of len {} to {}", log_len, log_prefix_len);
                 raft.log_storage.truncate(log_prefix_len);
             }
@@ -209,9 +207,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::raft::NodeOutput;
-    use crate::raft::test_utils::test_raft;
+    use crate::raft::test_utils::{set_entry, test_raft};
     use crate::stm::{Candidate, Follower, NodeRaftState};
-    use crate::types::{AppendRequest, Entry, Event, RaftMsg};
+    use crate::types::{AppendRequest, Event, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() {
@@ -359,18 +357,7 @@ mod tests {
                 log_prefix_len: 0,
                 log_prefix_term: 0,
                 commit_index: 0,
-                log_entries: vec![
-                    Entry::Set {
-                        term: 1,
-                        key: "a".to_string(),
-                        value: "1".to_string(),
-                    },
-                    Entry::Set {
-                        term: 1,
-                        key: "b".to_string(),
-                        value: "2".to_string(),
-                    },
-                ],
+                log_entries: vec![set_entry(1, "a", "1"), set_entry(1, "b", "2")],
             })),
             now,
         );
@@ -399,11 +386,7 @@ mod tests {
                 log_prefix_len: 2,
                 log_prefix_term: 1,
                 commit_index: 0,
-                log_entries: vec![Entry::Set {
-                    term: 1,
-                    key: "c".to_string(),
-                    value: "3".to_string(),
-                }],
+                log_entries: vec![set_entry(1, "c", "3")],
             })),
             now,
         );

@@ -7,6 +7,7 @@ pub trait LogStorage<C> {
     fn truncate(&mut self, len: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry<C>>;
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>>;
+    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>>;
     fn len(&self) -> LogIndex;
     fn term(&self, index: LogIndex) -> Option<Term>;
 
@@ -63,6 +64,13 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
             .skip(from_index as usize)
             .cloned()
             .collect()
+    }
+
+    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
+        let entries = self.entries.lock().unwrap();
+        let to = (to_index as usize).min(entries.len());
+        let from = (from_index as usize).min(to);
+        entries[from..to].to_vec()
     }
 
     fn len(&self) -> LogIndex {

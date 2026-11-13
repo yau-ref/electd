@@ -89,9 +89,8 @@ impl Leader {
             info!("Comitting! {}", majority_len);
             raft.log_storage.commit(majority_len);
             raft.log_storage
-                .entries(old_committed)
+                .entries_range(old_committed, majority_len)
                 .into_iter()
-                .take((majority_len - old_committed) as usize)
                 .filter_map(|entry| match entry.payload {
                     Payload::Command(cmd) => Some(cmd),
                     Payload::Noop => None,

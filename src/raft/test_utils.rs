@@ -32,6 +32,14 @@ pub(super) fn test_raft(
     (raft, output)
 }
 
+/// No-op log entry, as a new leader appends it.
+pub(super) fn noop_entry(term: Term) -> Entry<KvCommand> {
+    Entry {
+        term,
+        payload: Payload::Noop,
+    }
+}
+
 /// Log entry holding a `Set` command.
 pub(super) fn set_entry(term: Term, key: &str, value: &str) -> Entry<KvCommand> {
     Entry {

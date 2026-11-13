@@ -207,7 +207,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::raft::NodeOutput;
-    use crate::raft::test_utils::{set_entry, test_raft};
+    use crate::raft::log_storage::LogStorage;
+    use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
     use crate::stm::{Candidate, Follower, NodeRaftState};
     use crate::types::{AppendRequest, Event, RaftMsg};
 
@@ -404,5 +405,41 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
+    }
+
+    #[test]
+    fn follower_appends_noop_entry() {
+        let (mut raft, _) = test_raft(1);
+        let now = Instant::now();
+
+        let (_, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: Some("node1".to_string()),
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".to_string(),
+                term: 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_index: 0,
+                log_entries: vec![noop_entry(1)],
+            })),
+            now,
+        );
+
+        assert!(matches!(
+            out.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                term: 1,
+                accepted: true,
+                sender,
+                log_length: 1,
+            }))] if recipient == "node1" && sender == "node0"
+        ));
+        assert_eq!(raft.log_storage.entries(0), vec![noop_entry(1)]);
     }
 }

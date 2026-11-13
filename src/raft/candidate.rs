@@ -3,7 +3,7 @@ use super::*;
 impl Candidate {
     pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
-        raft: &Raft<C, S>,
+        raft: &mut Raft<C, S>,
         event: Event<C>,
         now: Instant,
     ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
@@ -36,14 +36,14 @@ impl Candidate {
 
     fn on_vote_granted<C: Command, S: LogStorage<C>>(
         self,
-        raft: &Raft<C, S>,
+        raft: &mut Raft<C, S>,
     ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
         // todo: remember who sent votes to make sure
         // that no duplicated votes could affect elections
         let total_votes = self.votes_received + 1;
         if total_votes > (raft.peers.len() + 1) / 2 {
             info!("Yaaay, I'm a leader now");
-            (NodeRaftState::Leader(Leader { term: self.term }), vec![])
+            self.on_elected(raft)
         } else {
             info!(
                 "Got {} votes, which is not enough, waiting for more",
@@ -58,21 +58,51 @@ impl Candidate {
             )
         }
     }
+
+    fn on_elected<C: Command, S: LogStorage<C>>(
+        self,
+        raft: &mut Raft<C, S>,
+    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+        raft.log_storage.append(Entry {
+            term: self.term,
+            payload: Payload::Noop,
+        });
+        (NodeRaftState::Leader(Leader { term: self.term }), vec![])
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use crate::raft::test_utils::test_raft;
+    use crate::raft::log_storage::LogStorage;
+    use crate::raft::test_utils::{noop_entry, test_raft};
     use crate::stm::{Candidate, Leader, NodeRaftState};
     use crate::types::Event;
     use crate::types::RaftMsg;
 
+    #[test]
+    fn on_elected_appends_noop() {
+        let term = 1;
+        let (mut raft, _) = test_raft(2);
+
+        let (new_state, out) = Candidate {
+            term,
+            votes_received: 2,
+            election_started: Instant::now(),
+        }
+        .on_elected(&mut raft);
+
+        assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
+        assert_eq!(raft.log_storage.entries(0), vec![noop_entry(term)]);
+        // the no-op is sent on the next tick, not right away
+        assert!(out.is_empty());
+    }
+
     #[tokio::test]
     async fn granted_vote_makes_candidate_leader() {
         let term = 0;
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
         let now = Instant::now();
         let (new_state, _) = Candidate {
             term,
@@ -80,7 +110,7 @@ mod tests {
             election_started: now,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
@@ -89,12 +119,14 @@ mod tests {
         );
 
         assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
+        // the new leader appended a no-op entry
+        assert_eq!(raft.log_storage.len(), 1);
     }
 
     #[tokio::test]
     async fn denied_vote_keeps_candidate_as_candidate() {
         let term = 0;
-        let (raft, _) = test_raft(2);
+        let (mut raft, _) = test_raft(2);
 
         let now = Instant::now();
         let (new_state, _) = Candidate {
@@ -103,7 +135,7 @@ mod tests {
             election_started: now,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: false,
@@ -117,7 +149,7 @@ mod tests {
     #[tokio::test]
     async fn candidate_becomes_leader_only_after_majority_of_affirmative_votes() {
         let term = 0;
-        let (raft, _) = test_raft(5);
+        let (mut raft, _) = test_raft(5);
         let now = Instant::now();
         let election_started = now;
 
@@ -127,7 +159,7 @@ mod tests {
             election_started,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,
@@ -142,7 +174,7 @@ mod tests {
             election_started,
         }
         .act(
-            &raft,
+            &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
                 term,
                 granted: true,

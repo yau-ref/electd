@@ -169,15 +169,23 @@ impl Follower {
                 .as_ref()
                 .is_some_and(|leader_id| leader_id == &sender);
 
-        if accepted {
+        let committed = if accepted {
             let new_entries_len = log_entries.len() as u64;
             Self::append_entries(raft, log_prefix_len, log_entries);
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(log_prefix_len + new_entries_len);
-            raft.log_storage.commit(commit_to);
+            raft.log_storage
+                .commit(commit_to)
+                .into_iter()
+                .filter_map(|entry| match entry.payload {
+                    Payload::Command(cmd) => Some(cmd),
+                    Payload::Noop => None,
+                })
+                .collect()
         } else {
             info!("Rejecting append!");
-        }
+            vec![]
+        };
 
         let response = NodeOutput::One((
             sender,
@@ -188,13 +196,20 @@ impl Follower {
                 log_length: raft.log_storage.len(),
             },
         ));
+
+        let out = if committed.is_empty() {
+            vec![response]
+        } else {
+            vec![NodeOutput::Committed(committed), response]
+        };
+
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };
         (
             NodeRaftState::Follower(Follower {
                 last_heartbeat,
                 ..state
             }),
-            vec![response],
+            out,
         )
     }
 
@@ -228,6 +243,7 @@ impl Follower {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use crate::kv::KvCommand;
     use crate::raft::NodeOutput;
     use crate::raft::log_storage::LogStorage;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
@@ -572,5 +588,105 @@ mod tests {
             }))] if recipient == "node1" && sender == "node0"
         ));
         assert_eq!(raft.log_storage.entries(0), vec![noop_entry(1)]);
+    }
+
+    #[test]
+    fn follower_outputs_committed_commands() {
+        let (mut raft, _) = test_raft(1);
+        let now = Instant::now();
+
+        // entries arrive, but the leader has not committed them yet
+        let (new_state, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: Some("node1".to_string()),
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".to_string(),
+                term: 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![
+                    noop_entry(1),
+                    set_entry(1, "a", "1"),
+                    set_entry(1, "b", "2"),
+                ],
+            })),
+            now,
+        );
+
+        assert!(
+            matches!(
+                out.as_slice(),
+                [NodeOutput::One((
+                    _,
+                    RaftMsg::AppendResponse { accepted: true, .. }
+                ))]
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+
+        // heartbeat tells the follower that all 3 entries are committed
+        let heartbeat = || {
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".to_string(),
+                term: 1,
+                log_prefix_len: 3,
+                log_prefix_term: 1,
+                commit_len: 3,
+                log_entries: vec![],
+            }))
+        };
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        let (new_state, out) = follower.act(&mut raft, heartbeat(), now);
+
+        let expected = vec![
+            KvCommand::Set {
+                key: "a".to_string(),
+                value: "1".to_string(),
+            },
+            KvCommand::Set {
+                key: "b".to_string(),
+                value: "2".to_string(),
+            },
+        ];
+        // the noop is committed too, but it is not in the output
+        assert!(
+            matches!(
+                out.as_slice(),
+                [
+                    NodeOutput::One((_, RaftMsg::AppendResponse { accepted: true, .. })),
+                    NodeOutput::Committed(cmds),
+                ] if *cmds == expected
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+        assert_eq!(raft.log_storage.committed(), 3);
+
+        // same heartbeat again: nothing new is committed
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        let (_, out) = follower.act(&mut raft, heartbeat(), now);
+
+        assert!(
+            matches!(
+                out.as_slice(),
+                [NodeOutput::One((
+                    _,
+                    RaftMsg::AppendResponse { accepted: true, .. }
+                ))]
+            ),
+            "unexpected output: {:?}",
+            out
+        );
     }
 }

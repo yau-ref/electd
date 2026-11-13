@@ -143,8 +143,12 @@ impl Follower {
         let log_ok = (raft.log_storage.len() >= log_prefix_len)
             && (log_prefix_len == 0 || local_log_prefix_term == log_prefix_term);
 
-        // todo: double check it
-        let accepted = sender_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
+        let accepted = sender_term == state.term
+            && log_ok
+            && state
+                .leader_id
+                .as_ref()
+                .is_some_and(|leader_id| leader_id == &sender);
 
         if accepted {
             Self::append_entries(raft, log_prefix_len, log_entries);

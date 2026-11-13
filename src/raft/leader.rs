@@ -46,7 +46,7 @@ impl Leader {
                 let log_prefix_len = (*log_length).min(raft.log_storage.len());
                 let log_entries = raft.log_storage.entries(log_prefix_len);
                 let log_prefix_term = raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0);
-                let commit_index = raft.log_storage.committed();
+                let commit_len = raft.log_storage.committed();
 
                 NodeOutput::One((
                     peer_id.clone(),
@@ -55,7 +55,7 @@ impl Leader {
                         term: self.term,
                         log_prefix_len,
                         log_prefix_term,
-                        commit_index,
+                        commit_len,
                         log_entries,
                     }),
                 ))

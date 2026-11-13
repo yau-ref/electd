@@ -48,7 +48,7 @@ pub struct AppendRequest<C> {
     pub term: Term,
     pub log_prefix_len: LogIndex,
     pub log_prefix_term: Term,
-    pub commit_index: LogIndex,
+    pub commit_len: LogIndex,
     pub log_entries: Vec<Entry<C>>,
 }
 

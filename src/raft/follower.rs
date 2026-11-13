@@ -142,7 +142,7 @@ impl Follower {
             log_entries,
             log_prefix_len,
             log_prefix_term,
-            commit_index: _commit_index,
+            commit_len: commit_len,
         } = req;
 
         let state = if sender_term > self.term {
@@ -484,7 +484,7 @@ mod tests {
                 term: 1,
                 log_prefix_len: 0,
                 log_prefix_term: 0,
-                commit_index: 0,
+                commit_len: 0,
                 log_entries: vec![set_entry(1, "a", "1"), set_entry(1, "b", "2")],
             })),
             now,
@@ -513,7 +513,7 @@ mod tests {
                 term: 1,
                 log_prefix_len: 2,
                 log_prefix_term: 1,
-                commit_index: 0,
+                commit_len: 0,
                 log_entries: vec![set_entry(1, "c", "3")],
             })),
             now,
@@ -552,7 +552,7 @@ mod tests {
                 term: 1,
                 log_prefix_len: 0,
                 log_prefix_term: 0,
-                commit_index: 0,
+                commit_len: 0,
                 log_entries: vec![noop_entry(1)],
             })),
             now,

@@ -72,18 +72,20 @@ pub enum Payload<C> {
 impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let x = match self {
-            RaftMsg::VoteRequest { term, .. } => format!("{}({})", "VoteRequest", term),
-            RaftMsg::VoteResponse { .. } => format!("{}()", "VoteResponse"),
-            RaftMsg::AppendRequest(req) => format!("{}({})", "AppendRequest", req.term),
+            RaftMsg::VoteRequest { term, .. } => format!("VoteReques term={}", term),
+            RaftMsg::VoteResponse { term, granted } => {
+                format!("VoteResponse term={} granted={}", term, granted)
+            }
+            RaftMsg::AppendRequest(req) => format!("AppendRequest term={} ", req.term),
             RaftMsg::AppendResponse {
                 term,
                 accepted,
-                sender,
                 log_length,
+                ..
             } => {
                 format!(
-                    "{}({}, accepted={} log={})",
-                    "AppendResponse", term, accepted, log_length
+                    "AppendResponse term={} accepted={} log_length={}",
+                    term, accepted, log_length
                 )
             }
         };

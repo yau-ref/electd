@@ -1,7 +1,6 @@
 mod candidate;
 mod follower;
 mod leader;
-use serde::{Deserialize, Serialize};
 use serde_json;
 pub mod log_storage;
 #[cfg(test)]
@@ -10,7 +9,7 @@ mod test_utils;
 use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
-use log::{Log, debug, error, info};
+use log::{debug, error, info};
 use log_storage::LogStorage;
 use rand;
 use std::collections::HashMap;

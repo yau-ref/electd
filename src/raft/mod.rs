@@ -36,7 +36,8 @@ pub struct Node {
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
-    // log
+    // todo: this is only needed for leader, move it form here
+    // and on election finished populates it with data from appendresponses
     sent_length: std::collections::HashMap<NodeId, u64>,
 
     // todo: might need mutex here

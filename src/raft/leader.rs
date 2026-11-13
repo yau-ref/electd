@@ -33,16 +33,12 @@ impl Leader {
         raft.sent_length
             .iter()
             .map(|(peer_id, log_length)| {
-                let log_entries = raft.log_storage.entries(*log_length);
-
-                let (prev_log_index, prev_log_term) =
-                    match raft.log_storage.term(log_length.saturating_sub(1)) {
-                        Some(term) => (log_length.saturating_sub(1), term),
-                        None => {
-                            let len = raft.log_storage.len();
-                            (len, raft.log_storage.term(len.saturating_sub(1)).unwrap_or(0))
-                        }
-                    };
+                let log_len = (*log_length).min(raft.log_storage.len());
+                let log_entries = raft.log_storage.entries(log_len);
+                let prev_log_term = log_len
+                    .checked_sub(1)
+                    .and_then(|i| raft.log_storage.term(i))
+                    .unwrap_or(0);
 
                 NodeOutput::One((
                     peer_id.clone(),
@@ -50,7 +46,7 @@ impl Leader {
                         leader_id: raft.own_id.clone(),
                         term: self.term,
                         // todo: here need to substitude values for this peer
-                        prev_log_index,
+                        log_len,
                         prev_log_term,
                         commit_index: 0,
                         log_entries,

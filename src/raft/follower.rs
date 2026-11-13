@@ -121,8 +121,8 @@ impl Follower {
             leader_id: sender,
             term: suggested_term,
             log_entries,
-            prev_log_index,
-            prev_log_term, // todo: check it
+            log_len,
+            prev_log_term: suggested_prev_log_term, // todo: check it
             commit_index: _commit_index,
         } = req;
 
@@ -138,20 +138,20 @@ impl Follower {
             self
         };
 
-        let a_prev_log_term = match raft.log_storage.term(prev_log_index) {
-            Some(term) => term,
-            None => 0,
-        };
+        let local_prev_log_term = log_len
+            .checked_sub(1)
+            .and_then(|i| raft.log_storage.term(i))
+            .unwrap_or(0);
 
-        let log_ok = (raft.log_storage.len() >= prev_log_index)
-            && (prev_log_index == 0 || a_prev_log_term == prev_log_term); // todo: check log term of entry, not the last one
+        let log_ok = (raft.log_storage.len() >= log_len)
+            && (log_len == 0 || local_prev_log_term == suggested_prev_log_term);
 
         println!(
-            "XXXX raft.log_storage.len()={}; prev_log_index={}, a_prev_log_term={}, prev_log_term={}",
+            "XXXX raft.log_storage.len()={}; log_len={}, a_prev_log_term={}, prev_log_term={}",
             raft.log_storage.len(),
-            prev_log_index,
-            a_prev_log_term,
-            prev_log_term
+            log_len,
+            local_prev_log_term,
+            suggested_prev_log_term
         );
         // todo: double check it
         let accepted = suggested_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
@@ -160,9 +160,10 @@ impl Follower {
             info!(
                 "truncating log of len {} to {}",
                 raft.log_storage.len(),
-                prev_log_index + 1
+                log_len
             );
-            raft.log_storage.truncate(prev_log_index);
+            // todo: truncate only if necessary
+            raft.log_storage.truncate(log_len);
             for entry in log_entries {
                 raft.log_storage.append(entry);
             }
@@ -344,7 +345,7 @@ mod tests {
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".to_string(),
                 term: 1,
-                prev_log_index: 0,
+                log_len: 0,
                 prev_log_term: 0,
                 commit_index: 0,
                 log_entries: vec![
@@ -373,8 +374,8 @@ mod tests {
             }))] if recipient == "node1" && sender == "node0"
         ));
 
-        // the leader sends the next entry; prev_log_index points at the last
-        // entry the follower already has, so the log should grow to 3
+        // the leader sends the next entry; log_len is the number of entries
+        // the follower already has, so the log should grow to 3
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };
@@ -383,7 +384,7 @@ mod tests {
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".to_string(),
                 term: 1,
-                prev_log_index: 2,
+                log_len: 2,
                 prev_log_term: 1,
                 commit_index: 0,
                 log_entries: vec![Entry::Set {

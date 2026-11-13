@@ -4,7 +4,7 @@ pub type LogIndex = u64;
 
 pub trait LogStorage {
     fn append(&self, entry: Entry) -> LogIndex;
-    fn truncate(&mut self, from_index: LogIndex);
+    fn truncate(&mut self, len: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry>;
     fn entries(&self, from_index: LogIndex) -> Vec<Entry>;
     fn len(&self) -> LogIndex;
@@ -35,9 +35,9 @@ impl LogStorage for MemLogStorage {
         entries.len() as u64
     }
 
-    fn truncate(&mut self, from_index: LogIndex) {
+    fn truncate(&mut self, len: LogIndex) {
         let mut entries = self.entries.lock().unwrap();
-        entries.truncate(1 + from_index as usize);
+        entries.truncate(len as usize);
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry> {

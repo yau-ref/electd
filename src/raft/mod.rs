@@ -7,7 +7,6 @@ pub mod log_storage;
 #[cfg(test)]
 mod test_utils;
 
-use crate::raft::log_storage::LogIndex;
 use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::{conf, types::*};
 use futures::{StreamExt, stream::BoxStream};
@@ -40,8 +39,6 @@ pub struct Raft<S: LogStorage> {
     peers: Vec<NodeId>,
     // log
     sent_length: std::collections::HashMap<NodeId, u64>,
-    prev_log_index: LogIndex,
-    prev_log_term: Term,
 
     // todo: might need mutex here
     own_id: NodeId,
@@ -193,8 +190,6 @@ impl<S: LogStorage> Raft<S> {
             ),
             events: events,
             output: output,
-            prev_log_index: 0,
-            prev_log_term: 0,
         }
     }
 
@@ -217,8 +212,6 @@ impl<S: LogStorage> Raft<S> {
             own_id: node_id,
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),
-            prev_log_index: 0,
-            prev_log_term: 0,
         }
     }
 

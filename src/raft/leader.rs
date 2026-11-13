@@ -38,7 +38,10 @@ impl Leader {
                 let (prev_log_index, prev_log_term) =
                     match raft.log_storage.term(log_length.saturating_sub(1)) {
                         Some(term) => (log_length.saturating_sub(1), term),
-                        None => (raft.prev_log_index, raft.prev_log_term),
+                        None => {
+                            let len = raft.log_storage.len();
+                            (len, raft.log_storage.term(len.saturating_sub(1)).unwrap_or(0))
+                        }
                     };
 
                 NodeOutput::One((
@@ -69,8 +72,7 @@ impl Leader {
                     key,
                     value,
                 };
-                raft.prev_log_index = raft.log_storage.append(entry);
-                raft.prev_log_term = self.term;
+                raft.log_storage.append(entry);
 
                 let msgs = self.replicate_log(raft);
                 (NodeRaftState::Leader(self), msgs)

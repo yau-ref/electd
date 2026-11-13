@@ -164,9 +164,8 @@ impl Follower {
             );
             raft.log_storage.truncate(prev_log_index);
             for entry in log_entries {
-                raft.prev_log_index = raft.log_storage.append(entry);
+                raft.log_storage.append(entry);
             }
-            raft.prev_log_term = suggested_term;
         } else {
             info!("Rejecting append!");
         }
@@ -177,7 +176,7 @@ impl Follower {
                 term: suggested_term,
                 accepted,
                 sender: raft.own_id.clone(),
-                log_length: raft.prev_log_index,
+                log_length: raft.log_storage.len(),
             },
         ));
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };

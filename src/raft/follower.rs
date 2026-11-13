@@ -142,7 +142,7 @@ impl Follower {
             log_entries,
             log_prefix_len,
             log_prefix_term,
-            commit_len: commit_len,
+            commit_len,
         } = req;
 
         let state = if sender_term > self.term {
@@ -170,7 +170,11 @@ impl Follower {
                 .is_some_and(|leader_id| leader_id == &sender);
 
         if accepted {
+            let new_entries_len = log_entries.len() as u64;
             Self::append_entries(raft, log_prefix_len, log_entries);
+            // only commit what we know matches the leaders log
+            let commit_to = commit_len.min(log_prefix_len + new_entries_len);
+            raft.log_storage.commit(commit_to);
         } else {
             info!("Rejecting append!");
         }

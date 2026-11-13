@@ -37,8 +37,8 @@ pub enum RaftMsg {
 pub struct AppendRequest {
     pub leader_id: NodeId,
     pub term: Term,
-    pub log_len: LogIndex,
-    pub prev_log_term: Term,
+    pub log_prefix_len: LogIndex,
+    pub log_prefix_term: Term,
     pub commit_index: LogIndex,
     pub log_entries: Vec<Entry>,
 }

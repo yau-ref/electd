@@ -119,17 +119,17 @@ impl Follower {
     ) -> (NodeRaftState, Vec<NodeOutput>) {
         let AppendRequest {
             leader_id: sender,
-            term: suggested_term,
+            term: sender_term,
             log_entries,
-            log_len,
-            prev_log_term: suggested_prev_log_term, // todo: check it
+            log_prefix_len,
+            log_prefix_term, // todo: check it
             commit_index: _commit_index,
         } = req;
 
-        let state = if suggested_term > self.term {
-            info!("Got new leader = {:?}, term = {}", &sender, suggested_term);
+        let state = if sender_term > self.term {
+            info!("Got new leader = {:?}, term = {}", &sender, sender_term);
             Follower {
-                term: suggested_term,
+                term: sender_term,
                 leader_id: Some(sender.clone()),
                 voted_for: None,
                 ..self
@@ -138,29 +138,22 @@ impl Follower {
             self
         };
 
-        let local_prev_log_term = raft.log_storage.prefix_term(log_len).unwrap_or(0);
+        let local_log_prefix_term = raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0);
 
-        let log_ok = (raft.log_storage.len() >= log_len)
-            && (log_len == 0 || local_prev_log_term == suggested_prev_log_term);
+        let log_ok = (raft.log_storage.len() >= log_prefix_len)
+            && (log_prefix_len == 0 || local_log_prefix_term == log_prefix_term);
 
-        println!(
-            "XXXX raft.log_storage.len()={}; log_len={}, a_prev_log_term={}, prev_log_term={}",
-            raft.log_storage.len(),
-            log_len,
-            local_prev_log_term,
-            suggested_prev_log_term
-        );
         // todo: double check it
-        let accepted = suggested_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
+        let accepted = sender_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
 
         if accepted {
             info!(
                 "truncating log of len {} to {}",
                 raft.log_storage.len(),
-                log_len
+                log_prefix_len
             );
             // todo: truncate only if necessary
-            raft.log_storage.truncate(log_len);
+            raft.log_storage.truncate(log_prefix_len);
             for entry in log_entries {
                 raft.log_storage.append(entry);
             }
@@ -171,7 +164,7 @@ impl Follower {
         let response = NodeOutput::One((
             sender,
             RaftMsg::AppendResponse {
-                term: suggested_term,
+                term: sender_term,
                 accepted,
                 sender: raft.own_id.clone(),
                 log_length: raft.log_storage.len(),
@@ -342,8 +335,8 @@ mod tests {
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".to_string(),
                 term: 1,
-                log_len: 0,
-                prev_log_term: 0,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
                 commit_index: 0,
                 log_entries: vec![
                     Entry::Set {
@@ -371,8 +364,9 @@ mod tests {
             }))] if recipient == "node1" && sender == "node0"
         ));
 
-        // the leader sends the next entry; log_len is the number of entries
-        // the follower already has, so the log should grow to 3
+        // the leader sends the next entry;
+        // log_prefix_len is the number of entries the follower already has
+        // so the log should grow to 3
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };
@@ -381,8 +375,8 @@ mod tests {
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".to_string(),
                 term: 1,
-                log_len: 2,
-                prev_log_term: 1,
+                log_prefix_len: 2,
+                log_prefix_term: 1,
                 commit_index: 0,
                 log_entries: vec![Entry::Set {
                     term: 1,

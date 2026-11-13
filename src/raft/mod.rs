@@ -103,7 +103,7 @@ async fn handle_node_output<C: Command>(
             }
             NodeOutput::Committed(cmds) => {
                 // todo: apply to the state machine
-                debug!("Committed {:?}", cmds);
+                info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
             }
         }
     }

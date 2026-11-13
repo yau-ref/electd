@@ -147,16 +147,7 @@ impl Follower {
         let accepted = sender_term == state.term && log_ok; //&& state.leader_id.as_ref() == Some(&sender);
 
         if accepted {
-            info!(
-                "truncating log of len {} to {}",
-                raft.log_storage.len(),
-                log_prefix_len
-            );
-            // todo: truncate only if necessary
-            raft.log_storage.truncate(log_prefix_len);
-            for entry in log_entries {
-                raft.log_storage.append(entry);
-            }
+            Self::append_entries(raft, log_prefix_len, log_entries);
         } else {
             info!("Rejecting append!");
         }
@@ -178,6 +169,36 @@ impl Follower {
             }),
             vec![response],
         )
+    }
+
+    fn append_entries<S: LogStorage>(
+        raft: &mut Raft<S>,
+        log_prefix_len: u64,
+        log_entries: Vec<Entry>,
+    ) {
+        if log_entries.is_empty() {
+            return;
+        }
+        let log_len = raft.log_storage.len();
+        let suffix_len = log_entries.len() as u64;
+        // The follower may already have some of the sent entries.
+        // Compare the last entry present in both logs:
+        // if the terms match, all earlier entries match too (Log Matching).
+        if log_len > log_prefix_len {
+            let last_common = log_len.min(log_prefix_len + suffix_len) - 1;
+            let Entry::Set {
+                term: sent_term, ..
+            } = &log_entries[(last_common - log_prefix_len) as usize];
+            if raft.log_storage.term(last_common) != Some(*sent_term) {
+                info!("truncating log of len {} to {}", log_len, log_prefix_len);
+                raft.log_storage.truncate(log_prefix_len);
+            }
+        }
+        // skip the sent entries the follower already has
+        let already_have = raft.log_storage.len() - log_prefix_len;
+        for entry in log_entries.into_iter().skip(already_have as usize) {
+            raft.log_storage.append(entry);
+        }
     }
 }
 

@@ -15,15 +15,20 @@ pub trait LogStorage<C> {
     fn prefix_term(&self, len: LogIndex) -> Option<Term> {
         len.checked_sub(1).and_then(|i| self.term(i))
     }
+
+    fn commit(&mut self, index: LogIndex);
+    fn committed(&self) -> LogIndex;
 }
 pub struct MemLogStorage<C> {
     entries: std::sync::Mutex<Vec<Entry<C>>>,
+    committed_length: LogIndex,
 }
 
 impl<C> Default for MemLogStorage<C> {
     fn default() -> Self {
         Self {
             entries: std::sync::Mutex::new(Vec::new()),
+            committed_length: 0,
         }
     }
 }
@@ -66,6 +71,14 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
 
     fn term(&self, index: LogIndex) -> Option<Term> {
         self.entry(index).map(|entry| entry.term)
+    }
+
+    fn commit(&mut self, length: LogIndex) {
+        self.committed_length = self.committed_length.max(length);
+    }
+
+    fn committed(&self) -> LogIndex {
+        self.committed_length
     }
 }
 

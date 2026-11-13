@@ -7,7 +7,6 @@ pub trait LogStorage<C> {
     fn truncate(&mut self, len: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry<C>>;
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>>;
-    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>>;
     fn len(&self) -> LogIndex;
     fn term(&self, index: LogIndex) -> Option<Term>;
 
@@ -17,7 +16,9 @@ pub trait LogStorage<C> {
         len.checked_sub(1).and_then(|i| self.term(i))
     }
 
-    fn commit(&mut self, index: LogIndex);
+    /// Commits the first `len` entries.
+    /// Returns the entries this call committed, empty if `len` is not past `committed()`.
+    fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>>;
     fn committed(&self) -> LogIndex;
 }
 pub struct MemLogStorage<C> {
@@ -34,9 +35,16 @@ impl<C> Default for MemLogStorage<C> {
     }
 }
 
-impl<C> MemLogStorage<C> {
+impl<C: Command> MemLogStorage<C> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
+        let entries = self.entries.lock().unwrap();
+        let to = (to_index as usize).min(entries.len());
+        let from = (from_index as usize).min(to);
+        entries[from..to].to_vec()
     }
 }
 
@@ -66,13 +74,6 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
             .collect()
     }
 
-    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
-        let entries = self.entries.lock().unwrap();
-        let to = (to_index as usize).min(entries.len());
-        let from = (from_index as usize).min(to);
-        entries[from..to].to_vec()
-    }
-
     fn len(&self) -> LogIndex {
         self.entries.lock().unwrap().len() as LogIndex
     }
@@ -81,8 +82,10 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
         self.entry(index).map(|entry| entry.term)
     }
 
-    fn commit(&mut self, length: LogIndex) {
-        self.committed_length = self.committed_length.max(length);
+    fn commit(&mut self, length: LogIndex) -> Vec<Entry<C>> {
+        let old_committed = self.committed_length;
+        self.committed_length = old_committed.max(length);
+        self.entries_range(old_committed, self.committed_length)
     }
 
     fn committed(&self) -> LogIndex {

@@ -78,18 +78,16 @@ impl Leader {
 
         // value at index n/2 is held by at least n/2 + 1 nodes
         let majority_len = lengths[lengths.len() / 2];
-        let old_committed = raft.log_storage.committed();
 
         // only commit entries from the current term.
         // entries from earlier terms get committed automatically
         // when (if) messages from current term get committed
-        if majority_len > old_committed
+        if majority_len > raft.log_storage.committed()
             && raft.log_storage.prefix_term(majority_len) == Some(self.term)
         {
             info!("Comitting! {}", majority_len);
-            raft.log_storage.commit(majority_len);
             raft.log_storage
-                .entries_range(old_committed, majority_len)
+                .commit(majority_len)
                 .into_iter()
                 .filter_map(|entry| match entry.payload {
                     Payload::Command(cmd) => Some(cmd),

@@ -2,9 +2,7 @@ pub mod mem;
 
 pub use mem::MemLogStorage;
 
-use crate::types::{Entry, Term};
-
-pub type LogIndex = u64;
+use crate::types::{Entry, LogIndex, Term};
 
 pub trait LogStorage<C> {
     fn append(&self, entry: Entry<C>) -> LogIndex;

@@ -3,8 +3,8 @@ use std::fmt::{Debug, Display};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::raft::log_storage::LogIndex;
 pub type Term = u32;
+pub type LogIndex = u64;
 pub type NodeId = String;
 
 pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}

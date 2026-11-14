@@ -1,5 +1,5 @@
-use super::{LogIndex, LogStorage};
-use crate::types::{Command, Entry, Term};
+use super::LogStorage;
+use crate::types::{Command, Entry, LogIndex, Term};
 
 pub struct MemLogStorage<C> {
     entries: std::sync::Mutex<Vec<Entry<C>>>,

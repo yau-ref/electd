@@ -7,7 +7,7 @@ impl Leader {
         self,
         raft: &mut Raft<C, S>,
         event: Event<C>,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         match event {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
@@ -23,14 +23,15 @@ impl Leader {
                 } else {
                     vec![]
                 };
-                let out = if committed.is_empty() {
-                    vec![]
-                } else {
-                    vec![NodeOutput::Committed(committed)]
-                };
-                (NodeRaftState::Leader(self), out)
+                (
+                    NodeRaftState::Leader(self),
+                    StepOutput {
+                        msgs: vec![],
+                        committed,
+                    },
+                )
             }
-            Event::Msg(_) => (NodeRaftState::Leader(self), vec![]),
+            Event::Msg(_) => (NodeRaftState::Leader(self), StepOutput::default()),
             Event::Command(cmd) => self.on_command(raft, cmd),
         }
     }
@@ -38,9 +39,9 @@ impl Leader {
     fn on_tick<C: Command, S: LogStorage<C>>(
         self,
         raft: &mut Raft<C, S>,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         let msgs = self.replicate_log(raft);
-        (NodeRaftState::Leader(self), msgs)
+        (NodeRaftState::Leader(self), StepOutput::msgs(msgs))
     }
 
     fn replicate_log<C: Command, S: LogStorage<C>>(
@@ -103,7 +104,7 @@ impl Leader {
         self,
         raft: &mut Raft<C, S>,
         cmd: C,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         let entry = Entry {
             term: self.term,
             payload: Payload::Command(cmd),
@@ -111,7 +112,7 @@ impl Leader {
         raft.log_storage.append(entry);
 
         let msgs = self.replicate_log(raft);
-        (NodeRaftState::Leader(self), msgs)
+        (NodeRaftState::Leader(self), StepOutput::msgs(msgs))
     }
 }
 
@@ -127,17 +128,19 @@ mod tests {
     #[test]
     fn leader_on_tick_sends_heartbeat() {
         let term = 0;
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         let (new_state, out) = Leader { term: 0 }.act(&mut raft, Event::Tick);
         let expected_state = NodeRaftState::Leader(Leader { term: term });
         // stay in leader state
         assert_eq!(new_state, expected_state);
+        // nothing new is committed on a tick
+        assert!(out.committed.is_empty());
         // send exactly one heartbeat to others
 
         // todo: there should be easier way to macke this check
-        assert_eq!(out.len(), raft.peers.len());
+        assert_eq!(out.msgs.len(), raft.peers.len());
         for expected_peer_id in &raft.peers {
-            assert!(out.iter().any(|output| matches!(
+            assert!(out.msgs.iter().any(|output| matches!(
                 output,
                 NodeOutput::One((peer_id, RaftMsg::AppendRequest(AppendRequest {
                     leader_id,
@@ -151,7 +154,7 @@ mod tests {
     #[test]
     fn leader_sets_sent_length_on_append_response() {
         let term = 1;
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
 
         let (new_state, out) = Leader { term }.act(
             &mut raft,
@@ -164,7 +167,8 @@ mod tests {
         );
 
         assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
-        assert!(out.is_empty());
+        assert!(out.msgs.is_empty());
+        assert!(out.committed.is_empty());
         assert_eq!(raft.sent_length.get("node1"), Some(&3));
         // other peers keep their value
         assert_eq!(raft.sent_length.get("node2"), Some(&0));
@@ -179,7 +183,8 @@ mod tests {
             }),
         );
 
-        assert!(out.is_empty());
+        assert!(out.msgs.is_empty());
+        assert!(out.committed.is_empty());
         assert_eq!(raft.sent_length.get("node1"), Some(&3));
         assert_eq!(raft.sent_length.get("node2"), Some(&1));
     }
@@ -187,7 +192,7 @@ mod tests {
     #[test]
     fn leader_outputs_committed_commands_on_majority() {
         let term = 1;
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(noop_entry(term));
         raft.log_storage.append(set_entry(term, "a", "1"));
         raft.log_storage.append(set_entry(term, "b", "2"));
@@ -214,14 +219,8 @@ mod tests {
             },
         ];
         // the noop is committed too, but it is not in the output
-        assert!(
-            matches!(
-                out.as_slice(),
-                [NodeOutput::Committed(cmds)] if *cmds == expected
-            ),
-            "unexpected output: {:?}",
-            out
-        );
+        assert_eq!(out.committed, expected);
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
         assert_eq!(raft.log_storage.committed(), 3);
 
         // node2 catches up, but nothing new gets committed
@@ -235,7 +234,8 @@ mod tests {
             }),
         );
 
-        assert!(out.is_empty(), "unexpected output: {:?}", out);
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
+        assert!(out.committed.is_empty(), "unexpected committed: {:?}", out.committed);
         assert_eq!(raft.log_storage.committed(), 3);
     }
 }

@@ -45,15 +45,44 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     election_timeout: usize,
     events: EventStream<C>,
     log_storage: S,
-    output: mpsc::Sender<NodeOutput<C>>,
+    node_output: mpsc::Sender<NodeOutput<C>>,
+    stm_output: mpsc::Sender<Vec<C>>,
 }
 
 #[derive(Debug)]
 pub enum NodeOutput<C> {
     All(RaftMsg<C>),
     One((NodeId, RaftMsg<C>)),
+}
+
+/// What a single step of the state machine produced.
+#[derive(Debug)]
+pub struct StepOutput<C> {
+    // messages for other nodes
+    pub msgs: Vec<NodeOutput<C>>,
     // commands that just became committed, in log order
-    Committed(Vec<C>),
+    pub committed: Vec<C>,
+}
+
+// todo: consider having a singleton empty
+// written by hand: #[derive(Default)] would require C: Default
+impl<C> Default for StepOutput<C> {
+    fn default() -> Self {
+        StepOutput {
+            msgs: vec![],
+            committed: vec![],
+        }
+    }
+}
+
+impl<C> StepOutput<C> {
+    /// Output with messages only, nothing committed.
+    pub fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
+        StepOutput {
+            msgs,
+            committed: vec![],
+        }
+    }
 }
 
 fn tick_stream() -> IntervalStream {
@@ -101,11 +130,27 @@ async fn handle_node_output<C: Command>(
                     None => error!("Cannot send msg to unknown node {}", node_id),
                 }
             }
-            NodeOutput::Committed(cmds) => {
-                // todo: apply to the state machine
-                info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
-            }
         }
+    }
+
+    Ok(())
+}
+
+pub fn state_machine_output<C: Command>() -> (
+    mpsc::Sender<Vec<C>>,
+    impl Future<Output = Result<(), std::io::Error>>,
+) {
+    let (stm_output, stm_output_stream) = event_stream::<Vec<C>>();
+    let out_handler = handle_state_machine_output(stm_output_stream);
+    (stm_output, out_handler)
+}
+
+async fn handle_state_machine_output<C: Command>(
+    mut stm_output_stream: ReceiverStream<Vec<C>>,
+) -> Result<(), std::io::Error> {
+    while let Some(cmds) = stm_output_stream.next().await {
+        // todo: apply to the state machine
+        info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
     }
 
     Ok(())
@@ -172,7 +217,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         cfg: &crate::conf::ElectdConfig,
         app_msgs: EventStream<C>,
         node_msgs: EventStream<C>,
-        output: mpsc::Sender<NodeOutput<C>>,
+        node_output: mpsc::Sender<NodeOutput<C>>,
+        stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
         let peers: Vec<String> = cfg
@@ -195,7 +241,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
                 ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
             ),
             events: events,
-            output: output,
+            node_output,
+            stm_output,
         }
     }
 
@@ -205,14 +252,16 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         peers: Vec<String>,
         app_msgs: EventStream<C>,
         node_msgs: EventStream<C>,
-        output: mpsc::Sender<NodeOutput<C>>,
+        node_output: mpsc::Sender<NodeOutput<C>>,
+        stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
         let sent_length: HashMap<NodeId, u64> =
             peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         Raft {
             peers,
-            output,
+            node_output,
+            stm_output,
             log_storage,
             sent_length,
             own_id: node_id,
@@ -241,7 +290,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         state: NodeRaftState,
         event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         match state {
             NodeRaftState::Leader(leader) => leader.act(self, event),
             NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
@@ -249,11 +298,17 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    async fn send_output(self: &Self, output: Vec<NodeOutput<C>>) {
-        for out in output {
+    // todo: there are too many awaits here
+    async fn send_output(self: &Self, output: StepOutput<C>) {
+        let StepOutput { msgs, committed } = output;
+        if !committed.is_empty() {
+            // todo: handle err
+            let _ = self.stm_output.send(committed).await;
+        }
+        for msg in msgs {
             // todo: consider using try_send
             // todo: handle err
-            let _ = self.output.send(out).await;
+            let _ = self.node_output.send(msg).await;
         }
     }
 }

@@ -8,6 +8,7 @@ use electd::logger::init_logger;
 use electd::raft::log_storage::MemLogStorage;
 use electd::raft::{
     Node, Raft, event_stream, node_events_stream, node_socket, node_udp_output, parse_node_addr,
+    state_machine_output,
 };
 use electd::types::Event;
 use futures::StreamExt;
@@ -46,6 +47,7 @@ async fn main() {
         .collect();
 
     let (output_sender, node_output_handler) = node_udp_output::<KvCommand>(node_socket, &nodes);
+    let (stm_sender, stm_output_handler) = state_machine_output::<KvCommand>();
 
     let storage = MemLogStorage::<KvCommand>::new();
 
@@ -54,17 +56,24 @@ async fn main() {
         app_msgs.boxed(),
         node_msgs.boxed(),
         output_sender,
+        stm_sender,
         storage,
     )
     .await;
 
-    let result = tokio::try_join!(raft.act(), node_output_handler, node_input_handler, async {
-        if cfg.id == "node0" {
-            start_http_api(&cfg.address, cfg.port, app_sender).await
-        } else {
-            Ok(())
-        }
-    },);
+    let result = tokio::try_join!(
+        raft.act(),
+        node_output_handler,
+        stm_output_handler,
+        node_input_handler,
+        async {
+            if cfg.id == "node0" {
+                start_http_api(&cfg.address, cfg.port, app_sender).await
+            } else {
+                Ok(())
+            }
+        },
+    );
 
     result.expect("failed");
 }

@@ -6,7 +6,7 @@ impl Follower {
         raft: &mut Raft<C, S>,
         event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         match event {
             Event::Tick => self.on_tick(raft, now),
             Event::Msg(RaftMsg::VoteRequest {
@@ -23,10 +23,10 @@ impl Follower {
                 log_term,
             ),
             Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(raft, req, now),
-            Event::Msg(_) => (NodeRaftState::Follower(self), vec![]),
+            Event::Msg(_) => (NodeRaftState::Follower(self), StepOutput::default()),
             Event::Command(cmd) => {
                 info!("Received cmd {:?}", cmd);
-                (NodeRaftState::Follower(self), vec![])
+                (NodeRaftState::Follower(self), StepOutput::default())
             }
         }
     }
@@ -35,7 +35,7 @@ impl Follower {
         self,
         raft: &Raft<C, S>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         let log = raft
             .log_storage
             .entries(0)
@@ -61,15 +61,15 @@ impl Follower {
                     votes_received: 1, // 1 to count self
                     election_started: now,
                 }),
-                vec![NodeOutput::All(RaftMsg::VoteRequest {
+                StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
                     term: new_term,
                     candidate_id: raft.own_id.clone(),
                     log_length,
                     log_term,
-                })],
+                })]),
             )
         } else {
-            (NodeRaftState::Follower(self), vec![])
+            (NodeRaftState::Follower(self), StepOutput::default())
         }
     }
 
@@ -81,7 +81,7 @@ impl Follower {
         now: Instant,
         log_length: u64,
         log_term: Term,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         let voted_for = if suggested_term > self.term {
             None
         } else {
@@ -126,7 +126,7 @@ impl Follower {
                 leader_id,
                 ..self
             }),
-            vec![response],
+            StepOutput::msgs(vec![response]),
         )
     }
 
@@ -135,7 +135,7 @@ impl Follower {
         raft: &mut Raft<C, S>,
         req: AppendRequest<C>,
         now: Instant,
-    ) -> (NodeRaftState, Vec<NodeOutput<C>>) {
+    ) -> (NodeRaftState, StepOutput<C>) {
         let AppendRequest {
             leader_id: sender,
             term: sender_term,
@@ -197,19 +197,16 @@ impl Follower {
             },
         ));
 
-        let out = if committed.is_empty() {
-            vec![response]
-        } else {
-            vec![NodeOutput::Committed(committed), response]
-        };
-
         let last_heartbeat = if accepted { now } else { state.last_heartbeat };
         (
             NodeRaftState::Follower(Follower {
                 last_heartbeat,
                 ..state
             }),
-            out,
+            StepOutput {
+                msgs: vec![response],
+                committed,
+            },
         )
     }
 
@@ -253,7 +250,7 @@ mod tests {
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() {
         let term = 0;
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
         let (new_state, out) = Follower {
@@ -265,7 +262,7 @@ mod tests {
         .act(&mut raft, Event::Tick, now);
 
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
-        assert!(out.is_empty());
+        assert!(out.msgs.is_empty());
 
         let last_heartbeat = now - Duration::from_millis(raft.election_timeout as u64 + 1);
 
@@ -282,7 +279,7 @@ mod tests {
             NodeRaftState::Candidate(Candidate { term: 1, .. })
         ));
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::All(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id,
@@ -294,7 +291,7 @@ mod tests {
 
     #[test]
     fn follower_grants_vote_request_for_newer_term() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -315,7 +312,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: true,
@@ -325,7 +322,7 @@ mod tests {
 
     #[test]
     fn follower_refuses_vote_request_for_older_term() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -346,7 +343,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: false,
@@ -356,7 +353,7 @@ mod tests {
 
     #[test]
     fn follower_declines_vote_request_after_voting_for_another_node() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -377,7 +374,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: false,
@@ -387,7 +384,7 @@ mod tests {
 
     #[test]
     fn follower_refuses_vote_when_candidate_last_term_is_older() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(set_entry(2, "a", "1"));
         let now = Instant::now();
 
@@ -410,7 +407,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: false,
@@ -420,7 +417,7 @@ mod tests {
 
     #[test]
     fn follower_refuses_vote_when_candidate_log_is_shorter() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(set_entry(1, "a", "1"));
         raft.log_storage.append(set_entry(1, "b", "2"));
         let now = Instant::now();
@@ -444,7 +441,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: false,
@@ -454,7 +451,7 @@ mod tests {
 
     #[test]
     fn follower_grants_vote_when_candidate_last_term_is_newer() {
-        let (mut raft, _) = test_raft(2);
+        let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(set_entry(1, "a", "1"));
         raft.log_storage.append(set_entry(1, "b", "2"));
         let now = Instant::now();
@@ -478,7 +475,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: true,
@@ -488,7 +485,7 @@ mod tests {
 
     #[test]
     fn follower_responds_with_log_length_after_appending_entries() {
-        let (mut raft, _) = test_raft(1);
+        let (mut raft, _, _) = test_raft(1);
         let now = Instant::now();
 
         let (new_state, out) = Follower {
@@ -511,7 +508,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::AppendResponse {
                 term: 1,
                 accepted: true,
@@ -541,7 +538,7 @@ mod tests {
 
         assert!(
             matches!(
-                out.as_slice(),
+                out.msgs.as_slice(),
                 [NodeOutput::One((recipient, RaftMsg::AppendResponse {
                     term: 1,
                     accepted: true,
@@ -556,7 +553,7 @@ mod tests {
 
     #[test]
     fn follower_appends_noop_entry() {
-        let (mut raft, _) = test_raft(1);
+        let (mut raft, _, _) = test_raft(1);
         let now = Instant::now();
 
         let (_, out) = Follower {
@@ -579,7 +576,7 @@ mod tests {
         );
 
         assert!(matches!(
-            out.as_slice(),
+            out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::AppendResponse {
                 term: 1,
                 accepted: true,
@@ -592,7 +589,7 @@ mod tests {
 
     #[test]
     fn follower_outputs_committed_commands() {
-        let (mut raft, _) = test_raft(1);
+        let (mut raft, _, _) = test_raft(1);
         let now = Instant::now();
 
         // entries arrive, but the leader has not committed them yet
@@ -621,7 +618,7 @@ mod tests {
 
         assert!(
             matches!(
-                out.as_slice(),
+                out.msgs.as_slice(),
                 [NodeOutput::One((
                     _,
                     RaftMsg::AppendResponse { accepted: true, .. }
@@ -657,18 +654,19 @@ mod tests {
                 value: "2".to_string(),
             },
         ];
-        // the noop is committed too, but it is not in the output
         assert!(
             matches!(
-                out.as_slice(),
-                [
-                    NodeOutput::One((_, RaftMsg::AppendResponse { accepted: true, .. })),
-                    NodeOutput::Committed(cmds),
-                ] if *cmds == expected
+                out.msgs.as_slice(),
+                [NodeOutput::One((
+                    _,
+                    RaftMsg::AppendResponse { accepted: true, .. }
+                ))]
             ),
             "unexpected output: {:?}",
             out
         );
+        // the noop is committed too, but it is not in the output
+        assert_eq!(out.committed, expected);
         assert_eq!(raft.log_storage.committed(), 3);
 
         // same heartbeat again: nothing new is committed
@@ -679,7 +677,7 @@ mod tests {
 
         assert!(
             matches!(
-                out.as_slice(),
+                out.msgs.as_slice(),
                 [NodeOutput::One((
                     _,
                     RaftMsg::AppendResponse { accepted: true, .. }
@@ -688,5 +686,6 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
+        assert!(out.committed.is_empty(), "unexpected output: {:?}", out);
     }
 }

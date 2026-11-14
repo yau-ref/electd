@@ -12,10 +12,12 @@ pub(super) fn test_raft(
 ) -> (
     Raft<KvCommand, MemLogStorage<KvCommand>>,
     ReceiverStream<NodeOutput<KvCommand>>,
+    ReceiverStream<Vec<KvCommand>>,
 ) {
     let (_, app_msgs) = event_stream::<Event<KvCommand>>();
     let (_, node_msgs) = event_stream::<Event<KvCommand>>();
-    let (output_sender, output) = event_stream::<NodeOutput<KvCommand>>();
+    let (node_output_sender, node_output) = event_stream::<NodeOutput<KvCommand>>();
+    let (stm_output_sender, stm_output) = event_stream::<Vec<KvCommand>>();
 
     let peers: Vec<String> = (1..=num_peers)
         .map(|index| format!("node{}", index))
@@ -26,10 +28,11 @@ pub(super) fn test_raft(
         peers,
         app_msgs.boxed(),
         node_msgs.boxed(),
-        output_sender,
+        node_output_sender,
+        stm_output_sender,
         MemLogStorage::new(),
     );
-    (raft, output)
+    (raft, node_output, stm_output)
 }
 
 /// No-op log entry, as a new leader appends it.

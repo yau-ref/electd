@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum;
@@ -21,8 +22,7 @@ struct SetParams {
 }
 
 pub async fn start_http_api(
-    addr: &String,
-    port: u16,
+    addr: SocketAddr,
     sender: mpsc::Sender<Event<KvCommand>>,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context { sender });
@@ -31,8 +31,7 @@ pub async fn start_http_api(
         .route("/status", get(status))
         .route("/push", post(push))
         .with_state(state);
-    let full_addr = format!("{}:{}", addr, port);
-    let listener = tokio::net::TcpListener::bind(full_addr).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, router).await
 }
 

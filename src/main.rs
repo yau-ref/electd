@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use config::Config;
@@ -20,14 +21,20 @@ async fn main() {
     info!("starting node");
     let cfg: ElectdConfig = Config::builder()
         .add_source(::config::File::with_name("config"))
-        .add_source(::config::Environment::with_prefix("ELECTD").separator("_"))
+        .add_source(::config::Environment::with_prefix("ELECTD"))
         .build()
         .expect("failed to find config file")
         .try_deserialize()
         .expect("failed to parse config file");
 
     info!("list of nodes: {:?}", cfg.nodes);
-    info!("starting api on {}:{}", cfg.address, cfg.port);
+    let own_addr = parse_node_addr(
+        cfg.nodes
+            .get(&cfg.id)
+            .expect("node id should be in the list of nodes"),
+    );
+    let http_addr = SocketAddr::new(own_addr.ip(), cfg.http_api_port);
+    info!("starting api on {}", http_addr);
 
     let (app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
 
@@ -67,7 +74,7 @@ async fn main() {
         node_input_handler,
         async {
             if cfg.id == "node0" {
-                start_http_api(&cfg.address, cfg.port, app_sender).await
+                start_http_api(http_addr, app_sender).await
             } else {
                 Ok(())
             }

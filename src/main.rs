@@ -3,13 +3,12 @@ use std::sync::Arc;
 use config::Config;
 use electd::api::http::start_http_api;
 use electd::conf::ElectdConfig;
+use electd::io::udp::{Node, node_events_stream, node_socket, node_udp_output, parse_node_addr};
+use electd::io::{event_stream, state_machine_output};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
+use electd::raft::Raft;
 use electd::raft::log_storage::MemLogStorage;
-use electd::raft::{
-    Node, Raft, event_stream, node_events_stream, node_socket, node_udp_output, parse_node_addr,
-    state_machine_output,
-};
 use electd::types::Event;
 use futures::StreamExt;
 use log::info;

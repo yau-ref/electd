@@ -2,8 +2,9 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
+    io::event_stream,
     kv::KvCommand,
-    raft::{NodeOutput, Raft, event_stream, log_storage::MemLogStorage},
+    raft::{NodeOutput, Raft, log_storage::MemLogStorage},
     types::{Entry, Event, Payload, Term},
 };
 

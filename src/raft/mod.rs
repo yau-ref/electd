@@ -149,6 +149,9 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
             let (new_state, output) = self.tick(state, event, Instant::now());
+            // todo: also need to persist term and vote
+            // todo: handle err
+            let _ = self.log_storage.persist().await;
             self.send_output(output).await;
             state = new_state
         }

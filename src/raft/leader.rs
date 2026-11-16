@@ -235,7 +235,11 @@ mod tests {
         );
 
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert!(out.committed.is_empty(), "unexpected committed: {:?}", out.committed);
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
         assert_eq!(raft.log_storage.committed(), 3);
     }
 }

@@ -67,7 +67,10 @@ impl Candidate {
             term: self.term,
             payload: Payload::Noop,
         });
-        (NodeRaftState::Leader(Leader { term: self.term }), StepOutput::default())
+        (
+            NodeRaftState::Leader(Leader { term: self.term }),
+            StepOutput::default(),
+        )
     }
 }
 

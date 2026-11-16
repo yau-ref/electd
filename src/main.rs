@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use config::Config;
@@ -9,7 +10,7 @@ use electd::io::{event_stream, state_machine_output};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::raft::Raft;
-use electd::raft::log_storage::MemLogStorage;
+use electd::raft::log_storage::RocksDbLogStorage;
 use electd::types::Event;
 use futures::StreamExt;
 use log::info;
@@ -55,7 +56,9 @@ async fn main() {
     let (output_sender, node_output_handler) = node_udp_output::<KvCommand>(node_socket, &nodes);
     let (stm_sender, stm_output_handler) = state_machine_output::<KvCommand>();
 
-    let storage = MemLogStorage::<KvCommand>::new();
+    let log_path = Path::new(&cfg.data_dir).join(&cfg.id).join("log");
+    let storage =
+        RocksDbLogStorage::<KvCommand>::open(&log_path).expect("failed to open log storage");
 
     let mut raft = Raft::new(
         &cfg,

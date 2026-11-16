@@ -1,6 +1,8 @@
 pub mod mem;
+pub mod rocks;
 
 pub use mem::MemLogStorage;
+pub use rocks::RocksDbLogStorage;
 
 use crate::types::{Entry, LogIndex, Term};
 

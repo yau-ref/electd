@@ -1,3 +1,4 @@
+data_dir = "data"
 http_api_port = 8888
 id = "node0"
 nodes = { node0 = "127.0.0.1:8080", node1 = "127.0.0.1:8081", node2 = "127.0.0.1:8082" }

@@ -4,7 +4,12 @@ pub mod rocks;
 pub use mem::MemLogStorage;
 pub use rocks::RocksDbLogStorage;
 
+use std::io;
+use std::pin::Pin;
+
 use crate::types::{Entry, LogIndex, Term};
+
+pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + 'a>>;
 
 pub trait LogStorage<C> {
     fn append(&self, entry: Entry<C>) -> LogIndex;
@@ -25,5 +30,47 @@ pub trait LogStorage<C> {
     fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>>;
     fn committed(&self) -> LogIndex;
 
-    fn persist(&self) -> impl Future<Output = Result<(), std::io::Error>>;
+    fn persist(&self) -> PersistFuture<'_>;
+}
+
+impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
+    fn append(&self, entry: Entry<C>) -> LogIndex {
+        (**self).append(entry)
+    }
+
+    fn truncate(&mut self, len: LogIndex) {
+        (**self).truncate(len)
+    }
+
+    fn entry(&self, index: LogIndex) -> Option<Entry<C>> {
+        (**self).entry(index)
+    }
+
+    fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>> {
+        (**self).entries(from_index)
+    }
+
+    fn len(&self) -> LogIndex {
+        (**self).len()
+    }
+
+    fn term(&self, index: LogIndex) -> Option<Term> {
+        (**self).term(index)
+    }
+
+    fn prefix_term(&self, len: LogIndex) -> Option<Term> {
+        (**self).prefix_term(len)
+    }
+
+    fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>> {
+        (**self).commit(len)
+    }
+
+    fn committed(&self) -> LogIndex {
+        (**self).committed()
+    }
+
+    fn persist(&self) -> PersistFuture<'_> {
+        (**self).persist()
+    }
 }

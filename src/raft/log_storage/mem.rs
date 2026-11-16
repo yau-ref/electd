@@ -1,6 +1,6 @@
 use log::debug;
 
-use super::LogStorage;
+use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
 
 pub struct MemLogStorage<C> {
@@ -74,9 +74,11 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
         self.committed_length
     }
 
-    async fn persist(&self) -> Result<(), std::io::Error> {
-        debug!("Persisted");
-        Ok(())
+    fn persist(&self) -> PersistFuture<'_> {
+        Box::pin(async {
+            debug!("Persisted");
+            Ok(())
+        })
     }
 }
 

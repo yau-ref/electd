@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use log::{debug, info};
 use rocksdb::{DB, Direction, IteratorMode, Options, WriteBatch};
 
-use super::LogStorage;
+use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
 
 /// LSM log storage backed by RocksDB
@@ -78,6 +78,16 @@ impl<C: Command> RocksDbLogStorage<C> {
             })
             .collect()
     }
+
+    async fn sync_wal(db: Arc<DB>) -> Result<(), io::Error> {
+        // todo: need better error handling, this is basically yolo for now
+        tokio::task::spawn_blocking(move || db.flush_wal(true))
+            .await
+            .map_err(io::Error::other)? // the task panicked or was cancelled
+            .map_err(io::Error::other)?; // rocksdb failed to sync
+        debug!("Persisted");
+        Ok(())
+    }
 }
 
 impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
@@ -137,15 +147,8 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.committed_length
     }
 
-    async fn persist(&self) -> Result<(), io::Error> {
-        let db = Arc::clone(&self.db);
-        // todo: need better error handling, this is basically yolo for now
-        tokio::task::spawn_blocking(move || db.flush_wal(true))
-            .await
-            .map_err(io::Error::other)? // the task panicked or was cancelled
-            .map_err(io::Error::other)?; // rocksdb failed to sync
-        debug!("Persisted");
-        Ok(())
+    fn persist(&self) -> PersistFuture<'_> {
+        Box::pin(Self::sync_wal(Arc::clone(&self.db)))
     }
 }
 

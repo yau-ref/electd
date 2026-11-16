@@ -148,3 +148,109 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use crate::kv::KvCommand;
+    use crate::raft::log_storage::{LogStorage, RocksDbLogStorage};
+    use crate::raft::test_utils::set_entry;
+    use crate::types::Entry;
+
+    /// `count` entries, entry `i` has term `i`.
+    fn test_entries(count: u32) -> Vec<Entry<KvCommand>> {
+        (1..=count)
+            .map(|i| set_entry(i, &format!("key{}", i), &i.to_string()))
+            .collect()
+    }
+
+    fn open(dir: &TempDir) -> RocksDbLogStorage<KvCommand> {
+        RocksDbLogStorage::open(dir.path()).unwrap()
+    }
+
+    fn append_all(storage: &RocksDbLogStorage<KvCommand>, entries: &[Entry<KvCommand>]) {
+        for entry in entries {
+            storage.append(entry.clone());
+        }
+    }
+
+    #[test]
+    fn reads_appended_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(&dir);
+        let entries = test_entries(3);
+
+        assert_eq!(storage.append(entries[0].clone()), 1);
+        append_all(&storage, &entries[1..]);
+
+        assert_eq!(storage.len(), 3);
+        assert_eq!(storage.entry(1), Some(entries[1].clone()));
+        assert_eq!(storage.entry(3), None);
+        assert_eq!(storage.term(2), Some(3));
+        assert_eq!(storage.entries(1), entries[1..].to_vec());
+        assert!(storage.entries(3).is_empty());
+    }
+
+    #[test]
+    fn truncate_removes_entries_after_len() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open(&dir);
+        let entries = test_entries(5);
+        append_all(&storage, &entries);
+
+        storage.truncate(3);
+
+        assert_eq!(storage.len(), 3);
+        assert_eq!(storage.entry(3), None);
+        assert_eq!(storage.entries(0), entries[..3].to_vec());
+    }
+
+    #[test]
+    fn append_after_truncate_overwrites_old_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open(&dir);
+        append_all(&storage, &test_entries(5));
+        let new_entry = set_entry(7, "new", "7");
+
+        storage.truncate(2);
+        storage.append(new_entry.clone());
+
+        assert_eq!(storage.len(), 3);
+        assert_eq!(storage.entries(2), vec![new_entry]);
+    }
+
+    #[tokio::test]
+    async fn log_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let entries = test_entries(5);
+        {
+            let mut storage = open(&dir);
+            append_all(&storage, &entries);
+            storage.truncate(4);
+            storage.commit(2);
+            storage.persist().await.unwrap();
+            // dropped here: RocksDB locks the directory while it is open
+        }
+
+        let storage = open(&dir);
+
+        assert_eq!(storage.len(), 4);
+        assert_eq!(storage.entries(0), entries[..4].to_vec());
+        // commit length is not stored
+        assert_eq!(storage.committed(), 0);
+    }
+
+    #[test]
+    fn commit_returns_newly_committed_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open(&dir);
+        let entries = test_entries(5);
+        append_all(&storage, &entries);
+
+        assert_eq!(storage.commit(2), entries[..2].to_vec());
+        assert_eq!(storage.commit(4), entries[2..4].to_vec());
+        assert!(storage.commit(3).is_empty());
+        assert_eq!(storage.committed(), 4);
+    }
+}

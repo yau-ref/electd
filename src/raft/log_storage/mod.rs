@@ -22,4 +22,6 @@ pub trait LogStorage<C> {
     /// Returns the entries this call committed, empty if `len` is not past `committed()`.
     fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>>;
     fn committed(&self) -> LogIndex;
+
+    fn persist(&self) -> impl Future<Output = Result<(), std::io::Error>>;
 }

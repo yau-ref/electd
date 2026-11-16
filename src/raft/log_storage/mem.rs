@@ -1,3 +1,5 @@
+use log::debug;
+
 use super::LogStorage;
 use crate::types::{Command, Entry, LogIndex, Term};
 
@@ -70,6 +72,11 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
 
     fn committed(&self) -> LogIndex {
         self.committed_length
+    }
+
+    async fn persist(&self) -> Result<(), std::io::Error> {
+        debug!("Persisted");
+        Ok(())
     }
 }
 

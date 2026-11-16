@@ -1,15 +1,16 @@
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use config::Config;
 use electd::api::http::start_http_api;
-use electd::conf::ElectdConfig;
+use electd::conf::{ElectdConfig, LogStorageKind};
 use electd::io::udp::{Node, node_events_stream, node_socket, node_udp_output, parse_node_addr};
 use electd::io::{event_stream, state_machine_output};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::raft::Raft;
-use electd::raft::log_storage::MemLogStorage;
+use electd::raft::log_storage::{LogStorage, MemLogStorage, RocksDbLogStorage};
 use electd::types::Event;
 use futures::StreamExt;
 use log::info;
@@ -26,6 +27,18 @@ async fn main() {
         .expect("failed to find config file")
         .try_deserialize()
         .expect("failed to parse config file");
+
+    info!("log storage type: {:?}", cfg.log_storage);
+
+    let storage: Box<dyn LogStorage<KvCommand>> = match cfg.log_storage {
+        LogStorageKind::Mem => Box::new(MemLogStorage::<KvCommand>::new()),
+        LogStorageKind::RocksDb => {
+            let log_path = Path::new(&cfg.data_dir).join(&cfg.id).join("log");
+            let storage = RocksDbLogStorage::<KvCommand>::open(&log_path)
+                .expect("failed to open log storage");
+            Box::new(storage)
+        }
+    };
 
     info!("list of nodes: {:?}", cfg.nodes);
     let own_addr = parse_node_addr(
@@ -54,8 +67,6 @@ async fn main() {
 
     let (output_sender, node_output_handler) = node_udp_output::<KvCommand>(node_socket, &nodes);
     let (stm_sender, stm_output_handler) = state_machine_output::<KvCommand>();
-
-    let storage = MemLogStorage::<KvCommand>::new();
 
     let mut raft = Raft::new(
         &cfg,

@@ -10,80 +10,92 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
-pub struct Node {
+pub struct Peer {
     pub id: NodeId,
     pub addr: SocketAddr,
 }
 
 pub fn node_udp_output<C: Command>(
     socket: Arc<UdpSocket>,
-    nodes: &Vec<Node>,
+    peers: Vec<Peer>,
 ) -> (
     mpsc::Sender<NodeOutput<C>>,
     impl Future<Output = Result<(), std::io::Error>>,
 ) {
     let (node_output, node_output_stream) = event_stream::<NodeOutput<C>>();
-    let out_hanlder = handle_node_output(socket, nodes, node_output_stream);
+    let out_hanlder = handle_node_output(socket, peers, node_output_stream);
     (node_output, out_hanlder)
 }
 
 async fn handle_node_output<C: Command>(
     socket: Arc<UdpSocket>,
-    nodes: &Vec<Node>,
+    peers: Vec<Peer>,
     mut node_output_stream: ReceiverStream<NodeOutput<C>>,
 ) -> Result<(), std::io::Error> {
     while let Some(out) = node_output_stream.next().await {
-        match out {
-            NodeOutput::All(msg) => {
-                for node in nodes {
-                    send_to_node(&socket, &msg, node).await;
+        let (msg, targets) = match out {
+            NodeOutput::All(msg) => (msg, peers.as_slice()),
+            NodeOutput::One((node_id, msg)) => match peers.iter().find(|peer| peer.id == node_id) {
+                Some(peer) => (msg, std::slice::from_ref(peer)),
+                None => {
+                    error!("Cannot send msg to unknown node {}", node_id);
+                    continue;
                 }
-            }
-            NodeOutput::One((node_id, msg)) => {
-                match nodes.iter().find(|node| node.id == *node_id) {
-                    Some(node) => send_to_node(&socket, &msg, node).await,
-                    None => error!("Cannot send msg to unknown node {}", node_id),
-                }
-            }
+            },
+        };
+        // Serialize once, even when sending to all peers.
+        // Only bytes are borrowed across `.await`: a `&RaftMsg<C>` there
+        // would need `C: Sync` for this future to be Send.
+        // todo: handle err
+        let bytes = serde_json::to_vec(&msg).unwrap();
+        for peer in targets {
+            debug!("Sending msg {} to {}", msg, peer.addr);
+            send_to_peer(&socket, &bytes, peer.addr).await;
         }
     }
 
     Ok(())
 }
 
-async fn send_to_node<C: Command>(socket: &Arc<UdpSocket>, msg: &RaftMsg<C>, node: &Node) {
-    debug!("Sending msg {} to {}", msg, node.addr);
-    // todo: handle err
-    let bytes = serde_json::to_vec(msg).unwrap();
+async fn send_to_peer(socket: &UdpSocket, bytes: &[u8], addr: SocketAddr) {
     socket
-        .send_to(bytes.as_slice(), node.addr)
+        .send_to(bytes, addr)
         .await
         .expect("msg should be sent");
 }
 
 pub fn node_events_stream<C: Command>(
     socket: Arc<UdpSocket>,
+    shutdown: CancellationToken,
 ) -> (
     ReceiverStream<Event<C>>,
     impl Future<Output = Result<(), std::io::Error>>,
 ) {
     let (sender, node_msgs) = event_stream::<Event<C>>();
-    let events_future = node_events(sender, socket);
+    let events_future = async move {
+        shutdown
+            .run_until_cancelled(route_node_events(sender, socket))
+            .await
+            .unwrap_or(Ok(()))
+    };
     (node_msgs, events_future)
 }
 
-async fn node_events<C: Command>(
+async fn route_node_events<C: Command>(
     sender: mpsc::Sender<Event<C>>,
     socket: Arc<UdpSocket>,
 ) -> Result<(), std::io::Error> {
+    // todo: make buffer configurable
     let mut buf: [u8; 4096] = [0; 4096];
-    // todo: consider using tokio_util::sync::CancellationToken to graceful shutdown and error handling
     while let Ok(len) = socket.recv(&mut buf).await {
         // todo: err handle
         let msg: RaftMsg<C> = serde_json::from_slice(&buf[..len]).unwrap();
-        // todo: err handle
-        let _ = sender.send(Event::Msg(msg)).await;
+        if sender.send(Event::Msg(msg)).await.is_err() {
+            // nobody reads the messages anymore
+            break;
+        }
     }
     Ok(())
 }

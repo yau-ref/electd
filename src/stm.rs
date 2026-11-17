@@ -48,11 +48,10 @@ impl Default for NodeRaftState {
 
 impl Display for NodeRaftState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self {
-            NodeRaftState::Leader(Leader { term, .. }) => format!("LEADER#{}", term),
-            NodeRaftState::Candidate(Candidate { term, .. }) => format!("CANDIDATE#{}", term),
-            NodeRaftState::Follower(Follower { term, .. }) => format!("FOLLOWER#{}", term),
-        };
-        write!(f, "{}", name)
+        match self {
+            NodeRaftState::Leader(Leader { term, .. }) => write!(f, "LEADER#{}", term),
+            NodeRaftState::Candidate(Candidate { term, .. }) => write!(f, "CANDIDATE#{}", term),
+            NodeRaftState::Follower(Follower { term, .. }) => write!(f, "FOLLOWER#{}", term),
+        }
     }
 }

@@ -9,6 +9,7 @@ use std::pin::Pin;
 
 use crate::types::{Entry, LogIndex, Term};
 
+// todo: use BoxFuture here
 pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + Send + 'a>>;
 
 pub trait LogStorage<C>: Send {

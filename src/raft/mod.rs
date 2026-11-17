@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
-use tokio_stream::wrappers::IntervalStream;
 use tokio_util::sync::CancellationToken;
 
 // todo: make this configurable
@@ -77,12 +76,6 @@ impl<C> StepOutput<C> {
     }
 }
 
-fn tick_stream() -> IntervalStream {
-    // todo: consider setting interval.set_missed_tick_behavior
-    let interval = interval(Duration::from_millis(HEARTBEAT_MILLIS));
-    IntervalStream::new(interval)
-}
-
 pub type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
@@ -94,26 +87,24 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
+        let own_id = cfg.id.clone();
         let peers: Vec<String> = cfg
             .nodes
             .iter()
-            .map(|(node_id, _)| node_id.clone()) // todo: reconsider cloning
-            .filter(|node_id| **node_id != cfg.id)
+            .filter_map(|(node_id, _)| (node_id != &own_id).then(|| node_id.clone()))
             .collect();
         let sent_length: HashMap<NodeId, u64> =
             peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
-        let ticks = tick_stream().map(|_| Event::Tick);
-        let events: EventStream<C> =
-            futures::stream::select(ticks, futures::stream::select(app_msgs, node_msgs)).boxed();
+        let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
+        let election_timeout =
+            rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
         Raft {
             peers,
             log_storage,
             sent_length,
-            own_id: cfg.id.clone(),
-            election_timeout: rand::random_range(
-                ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS,
-            ),
-            events: events,
+            own_id,
+            election_timeout,
+            events,
             node_output,
             stm_output,
         }
@@ -144,11 +135,14 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), std::io::Error> {
-        // stm
         let mut state = NodeRaftState::default();
+
+        // todo: consider setting interval.set_missed_tick_behavior
+        let mut ticks = interval(Duration::from_millis(HEARTBEAT_MILLIS));
 
         while let Some(event) = tokio::select! {
             _ = shutdown.cancelled() => None,
+            _ = ticks.tick() => Some(Event::Tick),
             event = self.events.next() => event,
         } {
             if let Event::Msg(_) = event {

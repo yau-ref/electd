@@ -24,7 +24,6 @@ pub struct Node<C: Command> {
 
 impl<C: Command> Node<C> {
     // todo: ElectdConfig has too much unrelated options, better pass params in a different way
-    // todo: this must be called inside a Tokio runtime, it panics outherwise, need to
     pub fn new(cfg: &ElectdConfig, transport: Transport<C>) -> Self {
         info!("log storage type: {:?}", cfg.log_storage);
         let storage: Box<dyn LogStorage<C>> = match cfg.log_storage {

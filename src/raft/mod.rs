@@ -16,6 +16,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::IntervalStream;
+use tokio_util::sync::CancellationToken;
 
 // election timeout is a random value between 150ms and 300ms
 // which serves two purposes: start election when no heartbeat come from leader and
@@ -141,10 +142,14 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    pub async fn act(&mut self) -> Result<(), std::io::Error> {
+    pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), std::io::Error> {
         // stm
         let mut state = NodeRaftState::default();
-        while let Some(event) = self.events.next().await {
+
+        while let Some(event) = tokio::select! {
+            _ = shutdown.cancelled() => None,
+            event = self.events.next() => event,
+        } {
             if let Event::Msg(_) = event {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
@@ -152,11 +157,13 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             // todo: also need to persist term and vote
             // todo: handle err
             let _ = self.log_storage.persist().await;
-            self.send_output(output).await;
+            Self::send_output(&self.node_output, &self.stm_output, output).await;
             state = new_state
         }
-        // todo: add proper error handling and join
-        Ok(())
+
+        info!("raft stopped in state {}", state);
+        // each event is already persisted above, this one also reports the error
+        self.log_storage.persist().await
     }
 
     fn tick(
@@ -172,17 +179,19 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    // todo: there are too many awaits here
-    async fn send_output(self: &Self, output: StepOutput<C>) {
+    async fn send_output(
+        node_output: &mpsc::Sender<NodeOutput<C>>,
+        stm_output: &mpsc::Sender<Vec<C>>,
+        output: StepOutput<C>,
+    ) {
         let StepOutput { msgs, committed } = output;
         if !committed.is_empty() {
             // todo: handle err
-            let _ = self.stm_output.send(committed).await;
+            let _ = stm_output.send(committed).await;
         }
         for msg in msgs {
-            // todo: consider using try_send
             // todo: handle err
-            let _ = self.node_output.send(msg).await;
+            let _ = node_output.send(msg).await;
         }
     }
 }

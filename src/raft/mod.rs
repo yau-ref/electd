@@ -85,7 +85,7 @@ fn tick_stream() -> IntervalStream {
 pub type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
-    pub async fn new(
+    pub fn new(
         cfg: &crate::conf::ElectdConfig,
         app_msgs: EventStream<C>,
         node_msgs: EventStream<C>,

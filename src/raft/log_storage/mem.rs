@@ -61,7 +61,11 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {
-        self.entry(index).map(|entry| entry.term)
+        self.entries
+            .lock()
+            .unwrap()
+            .get(index as usize)
+            .map(|entry| entry.term)
     }
 
     fn commit(&mut self, length: LogIndex) -> Vec<Entry<C>> {

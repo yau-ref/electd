@@ -18,6 +18,7 @@ use tokio::time::{Duration, interval};
 use tokio_stream::wrappers::IntervalStream;
 use tokio_util::sync::CancellationToken;
 
+// todo: make this configurable
 // election timeout is a random value between 150ms and 300ms
 // which serves two purposes: start election when no heartbeat come from leader and
 // to restart an ongoing election if it takes too long

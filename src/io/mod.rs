@@ -13,6 +13,7 @@ pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
     (sender, ReceiverStream::new(receiver))
 }
 
+// todo: state machine output and handler should be somewhere else, not in io module
 pub fn state_machine_output<C: Command>() -> (
     mpsc::Sender<Vec<C>>,
     impl Future<Output = Result<(), std::io::Error>>,

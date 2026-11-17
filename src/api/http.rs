@@ -24,6 +24,7 @@ struct SetParams {
 pub async fn start_http_api(
     addr: SocketAddr,
     sender: mpsc::Sender<Event<KvCommand>>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context { sender });
 
@@ -32,7 +33,9 @@ pub async fn start_http_api(
         .route("/push", post(push))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, router).await
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
 }
 
 async fn push(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {

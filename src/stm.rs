@@ -2,6 +2,8 @@ use crate::types::NodeId;
 use std::fmt::Display;
 use std::time::Instant;
 
+// todo: need rename this file to avoid confusion with stm in terms of raft
+
 type Term = u32;
 
 #[derive(Debug, PartialEq)]

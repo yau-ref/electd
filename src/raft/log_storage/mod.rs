@@ -9,9 +9,9 @@ use std::pin::Pin;
 
 use crate::types::{Entry, LogIndex, Term};
 
-pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + 'a>>;
+pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + Send + 'a>>;
 
-pub trait LogStorage<C> {
+pub trait LogStorage<C>: Send {
     fn append(&self, entry: Entry<C>) -> LogIndex;
     fn truncate(&mut self, len: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry<C>>;

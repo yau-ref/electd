@@ -96,7 +96,7 @@ impl Follower {
 
         let agreed = suggested_term == term
             && log_ok
-            && (voted_for.is_none() || voted_for.clone().map_or(true, |vote| vote == candidate_id));
+            && voted_for.as_ref().is_none_or(|vote| *vote == candidate_id);
 
         let voted_for = if agreed {
             Some(candidate_id.clone())

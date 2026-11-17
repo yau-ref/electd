@@ -36,6 +36,7 @@ impl Follower {
         raft: &Raft<C, S>,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
+        // todo: remove this
         let log = raft
             .log_storage
             .entries(0)

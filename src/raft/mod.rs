@@ -11,7 +11,6 @@ use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::LogStorage;
 use rand;
-use std::collections::HashMap;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
@@ -27,10 +26,6 @@ const HEARTBEAT_MILLIS: u64 = 3000; // supposed to be /10 of election timeout
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
-    // todo: this is only needed for leader, move it form here
-    // and on election finished populates it with data from appendresponses
-    sent_length: std::collections::HashMap<NodeId, u64>,
-
     // todo: might need mutex here
     own_id: NodeId,
     election_timeout: usize,
@@ -93,15 +88,12 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             .iter()
             .filter_map(|(node_id, _)| (node_id != &own_id).then(|| node_id.clone()))
             .collect();
-        let sent_length: HashMap<NodeId, u64> =
-            peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
         let election_timeout =
             rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
         Raft {
             peers,
             log_storage,
-            sent_length,
             own_id,
             election_timeout,
             events,
@@ -120,14 +112,11 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
-        let sent_length: HashMap<NodeId, u64> =
-            peers.iter().map(|node| (node.clone(), 0 as u64)).collect();
         Raft {
             peers,
             node_output,
             stm_output,
             log_storage,
-            sent_length,
             own_id: node_id,
             election_timeout: 1000,
             events: futures::stream::select(app_msgs, node_msgs).boxed(),

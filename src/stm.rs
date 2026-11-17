@@ -1,4 +1,5 @@
-use crate::types::NodeId;
+use crate::types::{LogIndex, NodeId};
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::time::Instant;
 
@@ -9,6 +10,7 @@ type Term = u32;
 #[derive(Debug, PartialEq)]
 pub struct Leader {
     pub term: Term,
+    pub sent_length: HashMap<NodeId, LogIndex>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,7 +49,7 @@ impl Default for NodeRaftState {
 impl Display for NodeRaftState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            NodeRaftState::Leader(Leader { term }) => format!("LEADER#{}", term),
+            NodeRaftState::Leader(Leader { term, .. }) => format!("LEADER#{}", term),
             NodeRaftState::Candidate(Candidate { term, .. }) => format!("CANDIDATE#{}", term),
             NodeRaftState::Follower(Follower { term, .. }) => format!("FOLLOWER#{}", term),
         };

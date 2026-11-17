@@ -3,8 +3,15 @@ use log::debug;
 use super::*;
 
 impl Leader {
+    pub(super) fn new(term: Term, peers: &[NodeId]) -> Self {
+        Leader {
+            term,
+            sent_length: peers.iter().map(|peer| (peer.clone(), 0)).collect(),
+        }
+    }
+
     pub(super) fn act<C: Command, S: LogStorage<C>>(
-        self,
+        mut self,
         raft: &mut Raft<C, S>,
         event: Event<C>,
     ) -> (NodeRaftState, StepOutput<C>) {
@@ -17,7 +24,7 @@ impl Leader {
                 ..
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
-                raft.sent_length.insert(sender, log_length);
+                self.sent_length.insert(sender, log_length);
                 let committed = if accepted {
                     self.commit_log(raft)
                 } else {
@@ -44,11 +51,8 @@ impl Leader {
         (NodeRaftState::Leader(self), StepOutput::msgs(msgs))
     }
 
-    fn replicate_log<C: Command, S: LogStorage<C>>(
-        &self,
-        raft: &mut Raft<C, S>,
-    ) -> Vec<NodeOutput<C>> {
-        raft.sent_length
+    fn replicate_log<C: Command, S: LogStorage<C>>(&self, raft: &Raft<C, S>) -> Vec<NodeOutput<C>> {
+        self.sent_length
             .iter()
             .map(|(peer_id, log_length)| {
                 let log_prefix_len = (*log_length).min(raft.log_storage.len());
@@ -73,7 +77,7 @@ impl Leader {
 
     /// Commits what a majority has and returns the newly committed commands.
     fn commit_log<C: Command, S: LogStorage<C>>(&self, raft: &mut Raft<C, S>) -> Vec<C> {
-        let mut lengths: Vec<_> = raft.sent_length.values().copied().collect();
+        let mut lengths: Vec<_> = self.sent_length.values().copied().collect();
         lengths.push(raft.log_storage.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
 
@@ -125,12 +129,19 @@ mod tests {
     use crate::stm::{Leader, NodeRaftState};
     use crate::types::{AppendRequest, Event, RaftMsg};
 
+    fn expect_leader(state: NodeRaftState) -> Leader {
+        match state {
+            NodeRaftState::Leader(leader) => leader,
+            other => panic!("expected a leader, got {}", other),
+        }
+    }
+
     #[test]
     fn leader_on_tick_sends_heartbeat() {
         let term = 0;
         let (mut raft, _, _) = test_raft(2);
-        let (new_state, out) = Leader { term: 0 }.act(&mut raft, Event::Tick);
-        let expected_state = NodeRaftState::Leader(Leader { term: term });
+        let (new_state, out) = Leader::new(term, &raft.peers).act(&mut raft, Event::Tick);
+        let expected_state = NodeRaftState::Leader(Leader::new(term, &raft.peers));
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
@@ -156,7 +167,7 @@ mod tests {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
 
-        let (new_state, out) = Leader { term }.act(
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".to_string(),
@@ -166,14 +177,15 @@ mod tests {
             }),
         );
 
-        assert_eq!(new_state, NodeRaftState::Leader(Leader { term }));
+        let leader = expect_leader(new_state);
+        assert_eq!(leader.term, term);
         assert!(out.msgs.is_empty());
         assert!(out.committed.is_empty());
-        assert_eq!(raft.sent_length.get("node1"), Some(&3));
+        assert_eq!(leader.sent_length.get("node1"), Some(&3));
         // other peers keep their value
-        assert_eq!(raft.sent_length.get("node2"), Some(&0));
+        assert_eq!(leader.sent_length.get("node2"), Some(&0));
 
-        let (_, out) = Leader { term }.act(
+        let (new_state, out) = leader.act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node2".to_string(),
@@ -183,10 +195,11 @@ mod tests {
             }),
         );
 
+        let leader = expect_leader(new_state);
         assert!(out.msgs.is_empty());
         assert!(out.committed.is_empty());
-        assert_eq!(raft.sent_length.get("node1"), Some(&3));
-        assert_eq!(raft.sent_length.get("node2"), Some(&1));
+        assert_eq!(leader.sent_length.get("node1"), Some(&3));
+        assert_eq!(leader.sent_length.get("node2"), Some(&1));
     }
 
     #[test]
@@ -198,7 +211,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "b", "2"));
 
         // leader + node1 have all 3 entries: that is a majority of 3 nodes
-        let (_, out) = Leader { term }.act(
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".to_string(),
@@ -224,7 +237,7 @@ mod tests {
         assert_eq!(raft.log_storage.committed(), 3);
 
         // node2 catches up, but nothing new gets committed
-        let (_, out) = Leader { term }.act(
+        let (_, out) = expect_leader(new_state).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node2".to_string(),
@@ -241,5 +254,28 @@ mod tests {
             out.committed
         );
         assert_eq!(raft.log_storage.committed(), 3);
+    }
+
+    #[test]
+    fn new_leader_starts_with_zero_sent_length() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+
+        // the leader of this term learns that node1 has 3 entries
+        let (new_state, _) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".to_string(),
+                term,
+                accepted: true,
+                log_length: 3,
+            }),
+        );
+        assert_eq!(expect_leader(new_state).sent_length.get("node1"), Some(&3));
+
+        // a leader of a later term does not keep that value
+        let next_leader = Leader::new(term + 1, &raft.peers);
+        assert_eq!(next_leader.sent_length.len(), raft.peers.len());
+        assert!(next_leader.sent_length.values().all(|&len| len == 0));
     }
 }

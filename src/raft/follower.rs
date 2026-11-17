@@ -111,7 +111,7 @@ impl Follower {
         };
 
         let response = NodeOutput::One((
-            candidate_id.clone(),
+            candidate_id,
             RaftMsg::VoteResponse {
                 term: term,
                 granted: agreed,

@@ -1,4 +1,5 @@
 pub mod udp;
+pub mod util;
 
 use crate::raft::NodeOutput;
 use crate::types::{Command, RaftMsg};

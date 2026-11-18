@@ -4,14 +4,14 @@ use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
 
 pub struct MemLogStorage<C> {
-    entries: std::sync::Mutex<Vec<Entry<C>>>,
+    entries: Vec<Entry<C>>,
     committed_length: LogIndex,
 }
 
 impl<C> Default for MemLogStorage<C> {
     fn default() -> Self {
         Self {
-            entries: std::sync::Mutex::new(Vec::new()),
+            entries: Vec::new(),
             committed_length: 0,
         }
     }
@@ -22,34 +22,31 @@ impl<C: Command> MemLogStorage<C> {
         Self::default()
     }
 
+    // todo: return slice?
     fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
-        let entries = self.entries.lock().unwrap();
-        let to = (to_index as usize).min(entries.len());
+        let to = (to_index as usize).min(self.entries.len());
         let from = (from_index as usize).min(to);
-        entries[from..to].to_vec()
+        self.entries[from..to].to_vec()
     }
 }
 
 impl<C: Command> LogStorage<C> for MemLogStorage<C> {
-    fn append(&self, entry: Entry<C>) -> LogIndex {
-        let mut entries = self.entries.lock().unwrap();
-        entries.push(entry);
-        entries.len() as u64
+    fn append(&mut self, entry: Entry<C>) -> LogIndex {
+        self.entries.push(entry);
+        self.entries.len() as u64
     }
 
     fn truncate(&mut self, len: LogIndex) {
-        let mut entries = self.entries.lock().unwrap();
-        entries.truncate(len as usize);
+        self.entries.truncate(len as usize);
     }
 
+    // todo: can avoid clonning?
     fn entry(&self, index: LogIndex) -> Option<Entry<C>> {
-        self.entries.lock().unwrap().get(index as usize).cloned()
+        self.entries.get(index as usize).cloned()
     }
 
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>> {
         self.entries
-            .lock()
-            .unwrap()
             .iter()
             .skip(from_index as usize)
             .cloned()
@@ -57,15 +54,11 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
     }
 
     fn len(&self) -> LogIndex {
-        self.entries.lock().unwrap().len() as LogIndex
+        self.entries.len() as LogIndex
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {
-        self.entries
-            .lock()
-            .unwrap()
-            .get(index as usize)
-            .map(|entry| entry.term)
+        self.entries.get(index as usize).map(|entry| entry.term)
     }
 
     fn commit(&mut self, length: LogIndex) -> Vec<Entry<C>> {
@@ -78,7 +71,7 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
         self.committed_length
     }
 
-    fn persist(&self) -> PersistFuture<'_> {
+    fn persist(&mut self) -> PersistFuture<'_> {
         Box::pin(async {
             debug!("Persisted");
             Ok(())

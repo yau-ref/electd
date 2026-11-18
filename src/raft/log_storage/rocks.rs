@@ -109,7 +109,7 @@ impl<C: Command> RocksDbLogStorage<C> {
 }
 
 impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
-    fn append(&self, entry: Entry<C>) -> LogIndex {
+    fn append(&mut self, entry: Entry<C>) -> LogIndex {
         let index = self.len();
         // todo: handle err
         // todo: for now json is fine but pick the better format later
@@ -171,7 +171,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.committed_length
     }
 
-    fn persist(&self) -> PersistFuture<'_> {
+    fn persist(&mut self) -> PersistFuture<'_> {
         Box::pin(Self::sync_wal(Arc::clone(&self.db)))
     }
 }
@@ -201,7 +201,7 @@ mod tests {
         RocksDbLogStorage::open(dir.path()).unwrap()
     }
 
-    fn append_all(storage: &RocksDbLogStorage<KvCommand>, entries: &[Entry<KvCommand>]) {
+    fn append_all(storage: &mut RocksDbLogStorage<KvCommand>, entries: &[Entry<KvCommand>]) {
         for entry in entries {
             storage.append(entry.clone());
         }
@@ -210,11 +210,11 @@ mod tests {
     #[test]
     fn reads_appended_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = open(&dir);
+        let mut storage = open(&dir);
         let entries = test_entries(3);
 
         assert_eq!(storage.append(entries[0].clone()), 1);
-        append_all(&storage, &entries[1..]);
+        append_all(&mut storage, &entries[1..]);
 
         assert_eq!(storage.len(), 3);
         assert_eq!(storage.entry(1), Some(entries[1].clone()));
@@ -229,7 +229,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
         let entries = test_entries(5);
-        append_all(&storage, &entries);
+        append_all(&mut storage, &entries);
 
         storage.truncate(3);
 
@@ -242,7 +242,7 @@ mod tests {
     fn append_after_truncate_overwrites_old_entries() {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
-        append_all(&storage, &test_entries(5));
+        append_all(&mut storage, &test_entries(5));
         let new_entry = set_entry(7, "new", "7");
 
         storage.truncate(2);
@@ -258,7 +258,7 @@ mod tests {
         let entries = test_entries(5);
         {
             let mut storage = open(&dir);
-            append_all(&storage, &entries);
+            append_all(&mut storage, &entries);
             storage.truncate(4);
             storage.commit(2);
             storage.persist().await.unwrap();
@@ -278,7 +278,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
         let entries = test_entries(5);
-        append_all(&storage, &entries);
+        append_all(&mut storage, &entries);
 
         assert_eq!(storage.commit(2), entries[..2].to_vec());
         assert_eq!(storage.commit(4), entries[2..4].to_vec());

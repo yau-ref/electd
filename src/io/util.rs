@@ -1,5 +1,6 @@
 use crate::conf::ElectdConfig;
 use crate::io::udp::Peer;
+use crate::types::NodeId;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 
@@ -9,7 +10,7 @@ pub fn peers(cfg: &ElectdConfig) -> Vec<Peer> {
         .iter()
         .filter(|(node_id, _)| **node_id != cfg.id)
         .map(|(node_id, node_address)| Peer {
-            id: node_id.clone(),
+            id: NodeId::from(node_id.as_str()),
             addr: parse_node_addr(node_address),
         })
         .collect()

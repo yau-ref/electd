@@ -82,11 +82,12 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
-        let own_id = cfg.id.clone();
-        let peers: Vec<String> = cfg
+        let own_id = NodeId::from(cfg.id.as_str());
+        let peers: Vec<NodeId> = cfg
             .nodes
             .iter()
-            .filter_map(|(node_id, _)| (node_id != &own_id).then(|| node_id.clone()))
+            .filter(|(node_id, _)| **node_id != cfg.id)
+            .map(|(node_id, _)| NodeId::from(node_id.as_str()))
             .collect();
         let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
         let election_timeout =
@@ -104,8 +105,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
 
     // todo: this is for tests only
     pub fn new_simple(
-        node_id: String,
-        peers: Vec<String>,
+        node_id: NodeId,
+        peers: Vec<NodeId>,
         app_msgs: EventStream<C>,
         node_msgs: EventStream<C>,
         node_output: mpsc::Sender<NodeOutput<C>>,

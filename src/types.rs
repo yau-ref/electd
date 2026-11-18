@@ -1,11 +1,12 @@
 use std::fmt::{Debug, Display};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub type Term = u32;
 pub type LogIndex = u64;
-pub type NodeId = String;
+pub type NodeId = Arc<str>;
 
 pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
 

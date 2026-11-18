@@ -138,7 +138,7 @@ mod tests {
     use crate::raft::log_storage::LogStorage;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
     use crate::stm::{Leader, NodeRaftState};
-    use crate::types::{AppendRequest, Event, RaftMsg};
+    use crate::types::{AppendRequest, Event, NodeId, RaftMsg};
 
     fn expect_leader(state: NodeRaftState) -> Leader {
         match state {
@@ -167,7 +167,7 @@ mod tests {
                     term: message_term,
                     log_prefix_len: 0,
                     ..
-                }))] if leader_id == "node0" && *message_term == term
+                }))] if &**leader_id == "node0" && *message_term == term
             ),
             "unexpected msgs: {:?}",
             out.msgs
@@ -185,7 +185,7 @@ mod tests {
         let (new_state, _) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node1".to_string(),
+                sender: "node1".into(),
                 term,
                 accepted: true,
                 log_length: 1,
@@ -198,9 +198,9 @@ mod tests {
 
         // sent_length is a HashMap, so the order of msgs is random:
         // look up each peer's request by its id
-        let request_to = |peer: &str| {
+        let request_to = |peer: NodeId| {
             out.msgs.iter().find_map(|output| match output {
-                NodeOutput::One((peer_id, RaftMsg::AppendRequest(request))) if peer_id == peer => {
+                NodeOutput::One((peer_id, RaftMsg::AppendRequest(request))) if *peer_id == peer => {
                     Some(request)
                 }
                 _ => None,
@@ -208,12 +208,12 @@ mod tests {
         };
 
         // node1 only gets the entry it is missing
-        let to_node1 = request_to("node1").expect("no AppendRequest for node1");
+        let to_node1 = request_to("node1".into()).expect("no AppendRequest for node1");
         assert_eq!(to_node1.log_prefix_len, 1);
         assert_eq!(to_node1.log_entries.len(), 1);
 
         // node2 gets the whole log
-        let to_node2 = request_to("node2").expect("no AppendRequest for node2");
+        let to_node2 = request_to("node2".into()).expect("no AppendRequest for node2");
         assert_eq!(to_node2.log_prefix_len, 0);
         assert_eq!(to_node2.log_entries.len(), 2);
     }
@@ -226,7 +226,7 @@ mod tests {
         let (new_state, out) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node1".to_string(),
+                sender: "node1".into(),
                 term,
                 accepted: true,
                 log_length: 3,
@@ -244,7 +244,7 @@ mod tests {
         let (new_state, out) = leader.act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node2".to_string(),
+                sender: "node2".into(),
                 term,
                 accepted: true,
                 log_length: 1,
@@ -270,7 +270,7 @@ mod tests {
         let (new_state, out) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node1".to_string(),
+                sender: "node1".into(),
                 term,
                 accepted: true,
                 log_length: 3,
@@ -296,7 +296,7 @@ mod tests {
         let (_, out) = expect_leader(new_state).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node2".to_string(),
+                sender: "node2".into(),
                 term,
                 accepted: true,
                 log_length: 3,
@@ -321,7 +321,7 @@ mod tests {
         let (new_state, _) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
-                sender: "node1".to_string(),
+                sender: "node1".into(),
                 term,
                 accepted: true,
                 log_length: 3,

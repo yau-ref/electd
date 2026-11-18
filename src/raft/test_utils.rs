@@ -5,7 +5,7 @@ use crate::{
     io::event_stream,
     kv::KvCommand,
     raft::{NodeOutput, Raft, log_storage::MemLogStorage},
-    types::{Entry, Event, Payload, Term},
+    types::{Entry, Event, NodeId, Payload, Term},
 };
 
 pub(super) fn test_raft(
@@ -20,12 +20,12 @@ pub(super) fn test_raft(
     let (node_output_sender, node_output) = event_stream::<NodeOutput<KvCommand>>();
     let (stm_output_sender, stm_output) = event_stream::<Vec<KvCommand>>();
 
-    let peers: Vec<String> = (1..=num_peers)
-        .map(|index| format!("node{}", index))
+    let peers: Vec<NodeId> = (1..=num_peers)
+        .map(|index| format!("node{}", index).into())
         .collect();
 
     let raft = Raft::new_simple(
-        "node0".to_string(),
+        "node0".into(),
         peers,
         app_msgs.boxed(),
         node_msgs.boxed(),

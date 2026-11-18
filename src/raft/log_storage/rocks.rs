@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, info};
 use rocksdb::{DB, IteratorMode, Options, ReadOptions, WriteBatch};
+use serde::Deserialize;
 
 use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
@@ -143,7 +144,22 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {
-        self.entry(index).map(|entry| entry.term)
+        if index >= self.len() {
+            return None;
+        }
+        // todo: handle err
+        let bytes: rocksdb::DBPinnableSlice<'_> = self
+            .db
+            .get_pinned(key(index))
+            .expect("failed to read log entry")?;
+
+        match serde_json::from_slice(&bytes) {
+            Ok(EntryTerm { term }) => Some(term),
+            Err(_) => {
+                // todo: either handle err here or do `.ok().map()`
+                None
+            }
+        }
     }
 
     fn commit(&mut self, length: LogIndex) -> Vec<Entry<C>> {
@@ -159,6 +175,11 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     fn persist(&self) -> PersistFuture<'_> {
         Box::pin(Self::sync_wal(Arc::clone(&self.db)))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct EntryTerm {
+    pub term: Term,
 }
 
 #[cfg(test)]

@@ -139,6 +139,9 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         Some(Self::decode_entry(&bytes))
     }
 
+    // todo: entries are usually fetched for log replication, and log replication implies encoding entries
+    // for sending them to other nodes. So we get raw data from rocks - decode it and then encode again for sending.
+    // Maybe we can skip serde and just make this method return bytes
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>> {
         self.entries_range(from_index, LogIndex::MAX)
     }

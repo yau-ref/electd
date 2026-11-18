@@ -1,4 +1,4 @@
-use crate::types::{LogIndex, NodeId};
+use crate::types::{LogIndex, NodeId, PersistentState};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::time::Instant;
@@ -33,6 +33,24 @@ pub enum NodeRaftState {
     Leader(Leader),
     Candidate(Candidate),
     Follower(Follower),
+}
+
+impl NodeRaftState {
+    pub fn persistent_state(&self, own_id: &NodeId) -> PersistentState {
+        match self {
+            NodeRaftState::Follower(Follower {
+                term, voted_for, ..
+            }) => PersistentState {
+                term: *term,
+                vote: voted_for.clone(),
+            },
+            NodeRaftState::Candidate(Candidate { term, .. })
+            | NodeRaftState::Leader(Leader { term, .. }) => PersistentState {
+                term: *term,
+                vote: Some(own_id.clone()),
+            },
+        }
+    }
 }
 
 impl Default for NodeRaftState {

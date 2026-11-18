@@ -18,3 +18,11 @@ pub struct ElectdConfig {
     pub id: String,
     pub nodes: HashMap<String, String>,
 }
+
+impl ElectdConfig {
+    pub fn peers(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.nodes
+            .iter()
+            .filter(|(node_id, _)| **node_id != self.id)
+    }
+}

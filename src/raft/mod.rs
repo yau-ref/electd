@@ -84,9 +84,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     ) -> Self {
         let own_id = NodeId::from(cfg.id.as_str());
         let peers: Vec<NodeId> = cfg
-            .nodes
-            .iter()
-            .filter(|(node_id, _)| **node_id != cfg.id)
+            .peers()
             .map(|(node_id, _)| NodeId::from(node_id.as_str()))
             .collect();
         let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();

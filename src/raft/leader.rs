@@ -154,20 +154,65 @@ mod tests {
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
         assert!(out.committed.is_empty());
-        // send exactly one heartbeat to others
-
-        // todo: there should be easier way to macke this check
-        assert_eq!(out.msgs.len(), raft.peers.len());
-        for expected_peer_id in &raft.peers {
-            assert!(out.msgs.iter().any(|output| matches!(
-                output,
-                NodeOutput::One((peer_id, RaftMsg::AppendRequest(AppendRequest {
+        // a new leader has the same sent_length (0) for all peers,
+        // so it sends one heartbeat to all of them
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::All(RaftMsg::AppendRequest(AppendRequest {
                     leader_id,
                     term: message_term,
+                    log_prefix_len: 0,
                     ..
-                }))) if peer_id == expected_peer_id && leader_id == "node0" && *message_term == term
-            )));
-        }
+                }))] if leader_id == "node0" && *message_term == term
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
+    }
+
+    #[test]
+    fn leader_on_tick_sends_one_msg_per_peer_if_log_lengths_differ() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term));
+        raft.log_storage.append(set_entry(term, "a", "1"));
+
+        // node1 has the first entry, node2 still has nothing
+        let (new_state, _) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".to_string(),
+                term,
+                accepted: true,
+                log_length: 1,
+            }),
+        );
+
+        let (_, out) = expect_leader(new_state).act(&mut raft, Event::Tick);
+
+        assert_eq!(out.msgs.len(), 2, "unexpected msgs: {:?}", out.msgs);
+
+        // sent_length is a HashMap, so the order of msgs is random:
+        // look up each peer's request by its id
+        let request_to = |peer: &str| {
+            out.msgs.iter().find_map(|output| match output {
+                NodeOutput::One((peer_id, RaftMsg::AppendRequest(request))) if peer_id == peer => {
+                    Some(request)
+                }
+                _ => None,
+            })
+        };
+
+        // node1 only gets the entry it is missing
+        let to_node1 = request_to("node1").expect("no AppendRequest for node1");
+        assert_eq!(to_node1.log_prefix_len, 1);
+        assert_eq!(to_node1.log_entries.len(), 1);
+
+        // node2 gets the whole log
+        let to_node2 = request_to("node2").expect("no AppendRequest for node2");
+        assert_eq!(to_node2.log_prefix_len, 0);
+        assert_eq!(to_node2.log_entries.len(), 2);
     }
 
     #[test]

@@ -127,8 +127,11 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
             return None;
         }
         // todo: handle err
-        let value = self.db.get(key(index)).expect("failed to read log entry")?;
-        Some(Self::decode_entry(&value))
+        let bytes: rocksdb::DBPinnableSlice<'_> = self
+            .db
+            .get_pinned(key(index))
+            .expect("failed to read log entry")?;
+        Some(Self::decode_entry(&bytes))
     }
 
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>> {

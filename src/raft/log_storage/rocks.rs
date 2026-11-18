@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, info};
-use rocksdb::{DB, IteratorMode, Options, ReadOptions, WriteBatch};
+use rocksdb::{DB, DBPinnableSlice, IteratorMode, Options, ReadOptions, WriteBatch};
 use serde::Deserialize;
 
 use super::{LogStorage, PersistFuture};
@@ -61,6 +61,17 @@ impl<C: Command> RocksDbLogStorage<C> {
     fn decode_entry(bytes: &[u8]) -> Entry<C> {
         // todo: handle err
         serde_json::from_slice(bytes).expect("failed to decode log entry")
+    }
+
+    /// Raw encoded entry at `index`, without copying it out of RocksDB.
+    fn entry_bytes(&self, index: LogIndex) -> Option<DBPinnableSlice<'_>> {
+        if index >= self.len() {
+            return None;
+        }
+        // todo: handle err
+        self.db
+            .get_pinned(key(index))
+            .expect("failed to read log entry")
     }
 
     fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
@@ -124,14 +135,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry<C>> {
-        if index >= self.len() {
-            return None;
-        }
-        // todo: handle err
-        let bytes: rocksdb::DBPinnableSlice<'_> = self
-            .db
-            .get_pinned(key(index))
-            .expect("failed to read log entry")?;
+        let bytes = self.entry_bytes(index)?;
         Some(Self::decode_entry(&bytes))
     }
 
@@ -144,15 +148,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {
-        if index >= self.len() {
-            return None;
-        }
-        // todo: handle err
-        let bytes: rocksdb::DBPinnableSlice<'_> = self
-            .db
-            .get_pinned(key(index))
-            .expect("failed to read log entry")?;
-
+        let bytes = self.entry_bytes(index)?;
         match serde_json::from_slice(&bytes) {
             Ok(EntryTerm { term }) => Some(term),
             Err(_) => {

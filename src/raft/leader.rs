@@ -28,17 +28,20 @@ impl Leader {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
                 sender,
+                term,
                 log_length,
                 accepted,
-                ..
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
+                if term != self.term || !accepted {
+                    debug!(
+                        "Ignoring AppendResponse from {} term={} accepted={}",
+                        sender, term, accepted
+                    );
+                    return (NodeRaftState::Leader(self), StepOutput::default());
+                }
                 self.sent_length.insert(sender, log_length);
-                let committed = if accepted {
-                    self.commit_log(raft)
-                } else {
-                    vec![]
-                };
+                let committed = self.commit_log(raft);
                 (
                     NodeRaftState::Leader(self),
                     StepOutput {
@@ -271,6 +274,84 @@ mod tests {
         assert!(out.committed.is_empty());
         assert_eq!(leader.sent_length.get("node1"), Some(&3));
         assert_eq!(leader.sent_length.get("node2"), Some(&1));
+    }
+
+    #[test]
+    fn leader_ignores_rejected_append_response() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term));
+        raft.log_storage.append(set_entry(term, "a", "1"));
+
+        // node1 rejects: its log_length says nothing about matching entries
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: false,
+                log_length: 2,
+            }),
+            Instant::now(),
+        );
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
+
+        // node2 accepts with an empty log: only the leader has the entries,
+        // that is not a majority of 3 nodes
+        let (new_state, out) = expect_leader(new_state).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node2".into(),
+                term,
+                accepted: true,
+                log_length: 0,
+            }),
+            Instant::now(),
+        );
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
+        assert_eq!(raft.log_storage.committed(), 0);
+
+        let leader = expect_leader(new_state);
+        assert_eq!(leader.sent_length.get("node1"), Some(&0));
+    }
+
+    #[test]
+    fn leader_ignores_append_response_from_older_term() {
+        let term = 2;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term));
+        raft.log_storage.append(set_entry(term, "a", "1"));
+
+        // a late reply to a request this node sent as leader of term 1:
+        // it was checked against the log as it was back then
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term: term - 1,
+                accepted: true,
+                log_length: 2,
+            }),
+            Instant::now(),
+        );
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
+        assert_eq!(raft.log_storage.committed(), 0);
+
+        let leader = expect_leader(new_state);
+        assert_eq!(leader.term, term);
+        assert_eq!(leader.sent_length.get("node1"), Some(&0));
     }
 
     #[test]

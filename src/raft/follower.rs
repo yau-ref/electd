@@ -36,17 +36,7 @@ impl Follower {
         raft: &Raft<C, S>,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
-        // todo: remove this
-        let log = raft
-            .log_storage
-            .entries(0)
-            .iter()
-            .map(|entry| format!("{:?}", entry))
-            .collect::<Vec<_>>()
-            .join("\n");
         info!("Current committed {}", raft.log_storage.committed());
-        info!("Current log entries:\n{}", log);
-
         // todo: don't like this casting
         if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
             let new_term = self.term + 1;

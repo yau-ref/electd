@@ -13,7 +13,7 @@ use crate::types::{Entry, LogIndex, Term};
 pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + Send + 'a>>;
 
 pub trait LogStorage<C>: Send {
-    fn append(&self, entry: Entry<C>) -> LogIndex;
+    fn append(&mut self, entry: Entry<C>) -> LogIndex;
     fn truncate(&mut self, len: LogIndex);
     fn entry(&self, index: LogIndex) -> Option<Entry<C>>;
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>>;
@@ -31,11 +31,11 @@ pub trait LogStorage<C>: Send {
     fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>>;
     fn committed(&self) -> LogIndex;
 
-    fn persist(&self) -> PersistFuture<'_>;
+    fn persist(&mut self) -> PersistFuture<'_>;
 }
 
 impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
-    fn append(&self, entry: Entry<C>) -> LogIndex {
+    fn append(&mut self, entry: Entry<C>) -> LogIndex {
         (**self).append(entry)
     }
 
@@ -71,7 +71,7 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
         (**self).committed()
     }
 
-    fn persist(&self) -> PersistFuture<'_> {
+    fn persist(&mut self) -> PersistFuture<'_> {
         (**self).persist()
     }
 }

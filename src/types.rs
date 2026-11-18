@@ -1,11 +1,12 @@
 use std::fmt::{Debug, Display};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub type Term = u32;
 pub type LogIndex = u64;
-pub type NodeId = String;
+pub type NodeId = Arc<str>;
 
 pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
 
@@ -71,25 +72,24 @@ pub enum Payload<C> {
 
 impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let x = match self {
-            RaftMsg::VoteRequest { term, .. } => format!("VoteReques term={}", term),
+        match self {
+            RaftMsg::VoteRequest { term, .. } => write!(f, "VoteReques term={}", term),
             RaftMsg::VoteResponse { term, granted } => {
-                format!("VoteResponse term={} granted={}", term, granted)
+                write!(f, "VoteResponse term={} granted={}", term, granted)
             }
-            RaftMsg::AppendRequest(req) => format!("AppendRequest term={} ", req.term),
+            RaftMsg::AppendRequest(req) => write!(f, "AppendRequest term={} ", req.term),
             RaftMsg::AppendResponse {
                 term,
                 accepted,
                 log_length,
                 ..
             } => {
-                format!(
+                write!(
+                    f,
                     "AppendResponse term={} accepted={} log_length={}",
                     term, accepted, log_length
                 )
             }
-        };
-
-        write!(f, "{}", x)
+        }
     }
 }

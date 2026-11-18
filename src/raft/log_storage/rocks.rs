@@ -2,10 +2,10 @@ use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, info};
-use rocksdb::{DB, Direction, IteratorMode, Options, WriteBatch};
+use rocksdb::{DB, DBPinnableSlice, IteratorMode, Options, ReadOptions, WriteBatch};
+use serde::Deserialize;
 
 use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
@@ -13,7 +13,7 @@ use crate::types::{Command, Entry, LogIndex, Term};
 /// LSM log storage backed by RocksDB
 pub struct RocksDbLogStorage<C> {
     db: Arc<DB>,
-    log_length: AtomicU64,
+    log_length: LogIndex,
     committed_length: LogIndex,
 
     _command: PhantomData<C>, // to make compiler happy
@@ -40,7 +40,7 @@ impl<C: Command> RocksDbLogStorage<C> {
         info!("opened log at {:?} with {} entries", path, log_length);
         Ok(Self {
             db: Arc::new(db),
-            log_length: AtomicU64::new(log_length),
+            log_length,
             committed_length: 0,
             _command: PhantomData,
         })
@@ -62,21 +62,38 @@ impl<C: Command> RocksDbLogStorage<C> {
         serde_json::from_slice(bytes).expect("failed to decode log entry")
     }
 
+    /// Raw encoded entry at `index`, without copying it out of RocksDB.
+    fn entry_bytes(&self, index: LogIndex) -> Option<DBPinnableSlice<'_>> {
+        if index >= self.len() {
+            return None;
+        }
+        // todo: handle err
+        self.db
+            .get_pinned(key(index))
+            .expect("failed to read log entry")
+    }
+
     fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
         let to = to_index.min(self.len());
         if from_index >= to {
             return vec![];
         }
-        let start = key(from_index);
-        self.db
-            .iterator(IteratorMode::From(&start, Direction::Forward))
-            .take((to - from_index) as usize)
-            .map(|item| {
-                // todo: handle err
-                let (_, value) = item.expect("failed to read log entry");
-                Self::decode_entry(&value)
-            })
-            .collect()
+
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_upper_bound(key(to));
+
+        let mut iter = self.db.raw_iterator_opt(opts);
+        iter.seek(key(from_index));
+
+        let mut entries = Vec::with_capacity((to - from_index) as usize);
+        while let Some(value) = iter.value() {
+            let entry = Self::decode_entry(value);
+            entries.push(entry);
+            iter.next();
+        }
+        // todo: handle err
+        iter.status().expect("failed to read log entry");
+        entries
     }
 
     async fn sync_wal(db: Arc<DB>) -> Result<(), io::Error> {
@@ -91,7 +108,7 @@ impl<C: Command> RocksDbLogStorage<C> {
 }
 
 impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
-    fn append(&self, entry: Entry<C>) -> LogIndex {
+    fn append(&mut self, entry: Entry<C>) -> LogIndex {
         let index = self.len();
         // todo: handle err
         // todo: for now json is fine but pick the better format later
@@ -99,7 +116,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.db
             .put(key(index), value)
             .expect("failed to write log entry");
-        self.log_length.store(index + 1, Ordering::Relaxed);
+        self.log_length = index + 1;
         index + 1
     }
 
@@ -112,29 +129,34 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         batch.delete_range(key(len), key(old_len)); // end is exclusive
         // todo: handle err
         self.db.write(batch).expect("failed to truncate log");
-        // todo: double check that Relaxed is enough
-        self.log_length.store(len, Ordering::Relaxed);
+        self.log_length = len;
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry<C>> {
-        if index >= self.len() {
-            return None;
-        }
-        // todo: handle err
-        let value = self.db.get(key(index)).expect("failed to read log entry")?;
-        Some(Self::decode_entry(&value))
+        let bytes = self.entry_bytes(index)?;
+        Some(Self::decode_entry(&bytes))
     }
 
+    // todo: entries are usually fetched for log replication, and log replication implies encoding entries
+    // for sending them to other nodes. So we get raw data from rocks - decode it and then encode again for sending.
+    // Maybe we can skip serde and just make this method return bytes
     fn entries(&self, from_index: LogIndex) -> Vec<Entry<C>> {
         self.entries_range(from_index, LogIndex::MAX)
     }
 
     fn len(&self) -> LogIndex {
-        self.log_length.load(Ordering::Relaxed)
+        self.log_length
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {
-        self.entry(index).map(|entry| entry.term)
+        let bytes = self.entry_bytes(index)?;
+        match serde_json::from_slice(&bytes) {
+            Ok(EntryTerm { term }) => Some(term),
+            Err(_) => {
+                // todo: either handle err here or do `.ok().map()`
+                None
+            }
+        }
     }
 
     fn commit(&mut self, length: LogIndex) -> Vec<Entry<C>> {
@@ -147,9 +169,14 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.committed_length
     }
 
-    fn persist(&self) -> PersistFuture<'_> {
+    fn persist(&mut self) -> PersistFuture<'_> {
         Box::pin(Self::sync_wal(Arc::clone(&self.db)))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct EntryTerm {
+    pub term: Term,
 }
 
 #[cfg(test)]
@@ -172,7 +199,7 @@ mod tests {
         RocksDbLogStorage::open(dir.path()).unwrap()
     }
 
-    fn append_all(storage: &RocksDbLogStorage<KvCommand>, entries: &[Entry<KvCommand>]) {
+    fn append_all(storage: &mut RocksDbLogStorage<KvCommand>, entries: &[Entry<KvCommand>]) {
         for entry in entries {
             storage.append(entry.clone());
         }
@@ -181,11 +208,11 @@ mod tests {
     #[test]
     fn reads_appended_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let storage = open(&dir);
+        let mut storage = open(&dir);
         let entries = test_entries(3);
 
         assert_eq!(storage.append(entries[0].clone()), 1);
-        append_all(&storage, &entries[1..]);
+        append_all(&mut storage, &entries[1..]);
 
         assert_eq!(storage.len(), 3);
         assert_eq!(storage.entry(1), Some(entries[1].clone()));
@@ -200,7 +227,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
         let entries = test_entries(5);
-        append_all(&storage, &entries);
+        append_all(&mut storage, &entries);
 
         storage.truncate(3);
 
@@ -213,7 +240,7 @@ mod tests {
     fn append_after_truncate_overwrites_old_entries() {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
-        append_all(&storage, &test_entries(5));
+        append_all(&mut storage, &test_entries(5));
         let new_entry = set_entry(7, "new", "7");
 
         storage.truncate(2);
@@ -229,7 +256,7 @@ mod tests {
         let entries = test_entries(5);
         {
             let mut storage = open(&dir);
-            append_all(&storage, &entries);
+            append_all(&mut storage, &entries);
             storage.truncate(4);
             storage.commit(2);
             storage.persist().await.unwrap();
@@ -249,7 +276,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir);
         let entries = test_entries(5);
-        append_all(&storage, &entries);
+        append_all(&mut storage, &entries);
 
         assert_eq!(storage.commit(2), entries[..2].to_vec());
         assert_eq!(storage.commit(4), entries[2..4].to_vec());

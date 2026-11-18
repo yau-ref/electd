@@ -36,16 +36,7 @@ impl Follower {
         raft: &Raft<C, S>,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
-        let log = raft
-            .log_storage
-            .entries(0)
-            .iter()
-            .map(|entry| format!("{:?}", entry))
-            .collect::<Vec<_>>()
-            .join("\n");
         info!("Current committed {}", raft.log_storage.committed());
-        info!("Current log entries:\n{}", log);
-
         // todo: don't like this casting
         if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
             let new_term = self.term + 1;
@@ -96,7 +87,7 @@ impl Follower {
 
         let agreed = suggested_term == term
             && log_ok
-            && (voted_for.is_none() || voted_for.clone().map_or(true, |vote| vote == candidate_id));
+            && voted_for.as_ref().is_none_or(|vote| *vote == candidate_id);
 
         let voted_for = if agreed {
             Some(candidate_id.clone())
@@ -111,7 +102,7 @@ impl Follower {
         };
 
         let response = NodeOutput::One((
-            candidate_id.clone(),
+            candidate_id,
             RaftMsg::VoteResponse {
                 term: term,
                 granted: agreed,
@@ -256,7 +247,7 @@ mod tests {
         let (new_state, out) = Follower {
             term,
             last_heartbeat: now,
-            leader_id: Some("node1".to_string()),
+            leader_id: Some("node1".into()),
             voted_for: None,
         }
         .act(&mut raft, Event::Tick, now);
@@ -269,7 +260,7 @@ mod tests {
         let (new_state, out) = Follower {
             term,
             last_heartbeat,
-            leader_id: Some("node1".to_string()),
+            leader_id: Some("node1".into()),
             voted_for: None,
         }
         .act(&mut raft, Event::Tick, now);
@@ -285,7 +276,7 @@ mod tests {
                 candidate_id,
                 log_length: 0,
                 log_term: 0,
-            })] if candidate_id == "node0"
+            })] if &**candidate_id == "node0"
         ));
     }
 
@@ -304,7 +295,7 @@ mod tests {
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
-                candidate_id: "node1".to_string(),
+                candidate_id: "node1".into(),
                 log_length: 0,
                 log_term: 0,
             }),
@@ -316,7 +307,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: true,
-            }))] if recipient == "node1"
+            }))] if &**recipient == "node1"
         ));
     }
 
@@ -335,7 +326,7 @@ mod tests {
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 0,
-                candidate_id: "node1".to_string(),
+                candidate_id: "node1".into(),
                 log_length: 0,
                 log_term: 0,
             }),
@@ -347,7 +338,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: false,
-            }))] if recipient == "node1"
+            }))] if &**recipient == "node1"
         ));
     }
 
@@ -360,13 +351,13 @@ mod tests {
             term: 1,
             last_heartbeat: now,
             leader_id: None,
-            voted_for: Some("node1".to_string()),
+            voted_for: Some("node1".into()),
         }
         .act(
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
-                candidate_id: "node2".to_string(),
+                candidate_id: "node2".into(),
                 log_length: 0,
                 log_term: 0,
             }),
@@ -378,7 +369,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 1,
                 granted: false,
-            }))] if recipient == "node2"
+            }))] if &**recipient == "node2"
         ));
     }
 
@@ -398,7 +389,7 @@ mod tests {
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
-                candidate_id: "node1".to_string(),
+                candidate_id: "node1".into(),
                 // longer log, but its last entry is from an older term
                 log_length: 5,
                 log_term: 1,
@@ -411,7 +402,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: false,
-            }))] if recipient == "node1"
+            }))] if &**recipient == "node1"
         ));
     }
 
@@ -432,7 +423,7 @@ mod tests {
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
-                candidate_id: "node1".to_string(),
+                candidate_id: "node1".into(),
                 // same last term, but one entry shorter
                 log_length: 1,
                 log_term: 1,
@@ -445,7 +436,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: false,
-            }))] if recipient == "node1"
+            }))] if &**recipient == "node1"
         ));
     }
 
@@ -466,7 +457,7 @@ mod tests {
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
-                candidate_id: "node1".to_string(),
+                candidate_id: "node1".into(),
                 // shorter log, but its last entry is from a newer term
                 log_length: 1,
                 log_term: 2,
@@ -479,7 +470,7 @@ mod tests {
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
                 term: 3,
                 granted: true,
-            }))] if recipient == "node1"
+            }))] if &**recipient == "node1"
         ));
     }
 
@@ -491,13 +482,13 @@ mod tests {
         let (new_state, out) = Follower {
             term: 1,
             last_heartbeat: now,
-            leader_id: Some("node1".to_string()),
+            leader_id: Some("node1".into()),
             voted_for: None,
         }
         .act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
-                leader_id: "node1".to_string(),
+                leader_id: "node1".into(),
                 term: 1,
                 log_prefix_len: 0,
                 log_prefix_term: 0,
@@ -514,7 +505,7 @@ mod tests {
                 accepted: true,
                 sender,
                 log_length: 2,
-            }))] if recipient == "node1" && sender == "node0"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
 
         // the leader sends the next entry;
@@ -526,7 +517,7 @@ mod tests {
         let (_, out) = follower.act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
-                leader_id: "node1".to_string(),
+                leader_id: "node1".into(),
                 term: 1,
                 log_prefix_len: 2,
                 log_prefix_term: 1,
@@ -544,7 +535,7 @@ mod tests {
                     accepted: true,
                     sender,
                     log_length: 3,
-                }))] if recipient == "node1" && sender == "node0"
+                }))] if &**recipient == "node1" && &**sender == "node0"
             ),
             "unexpected output: {:?}",
             out
@@ -559,13 +550,13 @@ mod tests {
         let (_, out) = Follower {
             term: 1,
             last_heartbeat: now,
-            leader_id: Some("node1".to_string()),
+            leader_id: Some("node1".into()),
             voted_for: None,
         }
         .act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
-                leader_id: "node1".to_string(),
+                leader_id: "node1".into(),
                 term: 1,
                 log_prefix_len: 0,
                 log_prefix_term: 0,
@@ -582,7 +573,7 @@ mod tests {
                 accepted: true,
                 sender,
                 log_length: 1,
-            }))] if recipient == "node1" && sender == "node0"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         assert_eq!(raft.log_storage.entries(0), vec![noop_entry(1)]);
     }
@@ -596,13 +587,13 @@ mod tests {
         let (new_state, out) = Follower {
             term: 1,
             last_heartbeat: now,
-            leader_id: Some("node1".to_string()),
+            leader_id: Some("node1".into()),
             voted_for: None,
         }
         .act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
-                leader_id: "node1".to_string(),
+                leader_id: "node1".into(),
                 term: 1,
                 log_prefix_len: 0,
                 log_prefix_term: 0,
@@ -631,7 +622,7 @@ mod tests {
         // heartbeat tells the follower that all 3 entries are committed
         let heartbeat = || {
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
-                leader_id: "node1".to_string(),
+                leader_id: "node1".into(),
                 term: 1,
                 log_prefix_len: 3,
                 log_prefix_term: 1,

@@ -161,12 +161,7 @@ impl Follower {
         let log_ok = (raft.log_storage.len() >= log_prefix_len)
             && (log_prefix_len == 0 || local_log_prefix_term == log_prefix_term);
 
-        let accepted = sender_term == state.term
-            && log_ok
-            && state
-                .leader_id
-                .as_ref()
-                .is_some_and(|leader_id| leader_id == &sender);
+        let accepted = sender_term == state.term && log_ok;
 
         let committed = if accepted {
             let new_entries_len = log_entries.len() as u64;

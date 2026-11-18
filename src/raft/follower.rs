@@ -184,7 +184,7 @@ impl Follower {
         let response = NodeOutput::One((
             sender,
             RaftMsg::AppendResponse {
-                // our own term, so a stale leader can see that it is stale
+                // our own term, so an old leader can see that it's old
                 term: state.term,
                 accepted,
                 sender: raft.own_id.clone(),
@@ -682,5 +682,96 @@ mod tests {
             out
         );
         assert!(out.committed.is_empty(), "unexpected output: {:?}", out);
+    }
+
+    #[test]
+    fn follower_accepts_append_from_leader_of_same_term_it_did_not_know() {
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        // the node voted for another candidate, so it does not know the leader yet
+        let (new_state, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: Some("node2".into()),
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![noop_entry(1)],
+            })),
+            now,
+        );
+
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 1,
+                    accepted: true,
+                    log_length: 1,
+                    ..
+                }))] if &**recipient == "node1"
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        assert_eq!(follower.leader_id, Some("node1".into()));
+        // the vote in this term is kept
+        assert_eq!(follower.voted_for, Some("node2".into()));
+    }
+
+    #[test]
+    fn follower_rejects_append_from_old_leader_and_sends_own_term() {
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) = Follower {
+            term: 2,
+            last_heartbeat: now,
+            leader_id: Some("node2".into()),
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![noop_entry(1)],
+            })),
+            now,
+        );
+
+        // term 2 in the response tells node1 that it is not the leader any more
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 2,
+                    accepted: false,
+                    log_length: 0,
+                    ..
+                }))] if &**recipient == "node1"
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+        assert_eq!(raft.log_storage.len(), 0);
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        assert_eq!(follower.leader_id, Some("node2".into()));
     }
 }

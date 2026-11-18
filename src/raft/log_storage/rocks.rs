@@ -228,7 +228,7 @@ mod tests {
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, RocksDbLogStorage};
     use crate::raft::test_utils::set_entry;
-    use crate::types::Entry;
+    use crate::types::{Entry, PersistentState};
 
     /// `count` entries, entry `i` has term `i`.
     fn test_entries(count: u32) -> Vec<Entry<KvCommand>> {
@@ -324,5 +324,39 @@ mod tests {
         assert_eq!(storage.commit(4), entries[2..4].to_vec());
         assert!(storage.commit(3).is_empty());
         assert_eq!(storage.committed(), 4);
+    }
+
+    #[test]
+    fn fresh_storage_has_default_persistent_state() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let storage = open(&dir);
+
+        assert_eq!(
+            storage.persistent_state(),
+            &PersistentState {
+                term: 0,
+                vote: None
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn persistent_state_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = PersistentState {
+            term: 5,
+            vote: Some("node1".into()),
+        };
+        {
+            let mut storage = open(&dir);
+            storage.set_persistent_state(state.clone());
+            storage.persist().await.unwrap();
+            // dropped here: RocksDB locks the directory while it is open
+        }
+
+        let storage = open(&dir);
+
+        assert_eq!(storage.persistent_state(), &state);
     }
 }

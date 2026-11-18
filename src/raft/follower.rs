@@ -1,6 +1,15 @@
 use super::*;
 
 impl Follower {
+    pub(super) fn new(term: Term, now: Instant) -> Self {
+        Follower {
+            term,
+            last_heartbeat: now,
+            leader_id: None,
+            voted_for: None,
+        }
+    }
+
     pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
         raft: &mut Raft<C, S>,

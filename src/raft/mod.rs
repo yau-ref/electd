@@ -201,3 +201,44 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crate::raft::NodeOutput;
+    use crate::raft::log_storage::LogStorage;
+    use crate::raft::test_utils::test_raft;
+    use crate::types::{Event, PersistentState, RaftMsg};
+
+    #[test]
+    fn restarted_node_does_not_vote_twice_in_same_term() {
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+        // before the restart the node voted for node1 in term 5
+        raft.log_storage.set_persistent_state(PersistentState {
+            term: 5,
+            vote: Some("node1".into()),
+        });
+
+        let state = raft.initial_state(now);
+        let (_, out) = raft.tick(
+            state,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 5,
+                candidate_id: "node2".into(),
+                log_length: 0,
+                log_term: 0,
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.msgs.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 5,
+                granted: false,
+            }))] if &**recipient == "node2"
+        ));
+    }
+}

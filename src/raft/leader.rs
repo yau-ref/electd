@@ -59,6 +59,9 @@ impl Leader {
             return vec![NodeOutput::All(self.append_request(raft, first))];
         }
 
+        // todo: if follower lags too much need to send smaller portions instead of a whole log
+        // todo: replication is called on every tick so if there's a lagging follower leader has to fetch
+        // entries for it and sends all of them every time, this is quite resource consuming
         self.sent_length
             .iter()
             .map(|(peer_id, &log_length)| {

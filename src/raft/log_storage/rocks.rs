@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, info};
-use rocksdb::{DB, Direction, IteratorMode, Options, WriteBatch};
+use rocksdb::{DB, IteratorMode, Options, ReadOptions, WriteBatch};
 
 use super::{LogStorage, PersistFuture};
 use crate::types::{Command, Entry, LogIndex, Term};
@@ -67,16 +67,22 @@ impl<C: Command> RocksDbLogStorage<C> {
         if from_index >= to {
             return vec![];
         }
-        let start = key(from_index);
-        self.db
-            .iterator(IteratorMode::From(&start, Direction::Forward))
-            .take((to - from_index) as usize)
-            .map(|item| {
-                // todo: handle err
-                let (_, value) = item.expect("failed to read log entry");
-                Self::decode_entry(&value)
-            })
-            .collect()
+
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_upper_bound(key(to));
+
+        let mut iter = self.db.raw_iterator_opt(opts);
+        iter.seek(key(from_index));
+
+        let mut entries = Vec::with_capacity((to - from_index) as usize);
+        while let Some(value) = iter.value() {
+            let entry = Self::decode_entry(value);
+            entries.push(entry);
+            iter.next();
+        }
+        // todo: handle err
+        iter.status().expect("failed to read log entry");
+        entries
     }
 
     async fn sync_wal(db: Arc<DB>) -> Result<(), io::Error> {

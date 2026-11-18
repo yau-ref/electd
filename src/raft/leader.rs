@@ -52,27 +52,35 @@ impl Leader {
     }
 
     fn replicate_log<C: Command, S: LogStorage<C>>(&self, raft: &Raft<C, S>) -> Vec<NodeOutput<C>> {
+        let mut lengths = self.sent_length.values();
+        if let Some(&first) = lengths.next()
+            && lengths.all(|&log_length| log_length == first)
+        {
+            return vec![NodeOutput::All(self.append_request(raft, first))];
+        }
+
         self.sent_length
             .iter()
-            .map(|(peer_id, log_length)| {
-                let log_prefix_len = (*log_length).min(raft.log_storage.len());
-                let log_entries = raft.log_storage.entries(log_prefix_len);
-                let log_prefix_term = raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0);
-                let commit_len = raft.log_storage.committed();
-
-                NodeOutput::One((
-                    peer_id.clone(),
-                    RaftMsg::AppendRequest(AppendRequest {
-                        leader_id: raft.own_id.clone(),
-                        term: self.term,
-                        log_prefix_len,
-                        log_prefix_term,
-                        commit_len,
-                        log_entries,
-                    }),
-                ))
+            .map(|(peer_id, &log_length)| {
+                NodeOutput::One((peer_id.clone(), self.append_request(raft, log_length)))
             })
             .collect()
+    }
+
+    fn append_request<C: Command, S: LogStorage<C>>(
+        &self,
+        raft: &Raft<C, S>,
+        sent_length: LogIndex,
+    ) -> RaftMsg<C> {
+        let log_prefix_len = sent_length.min(raft.log_storage.len());
+        RaftMsg::AppendRequest(AppendRequest {
+            leader_id: raft.own_id.clone(),
+            term: self.term,
+            log_prefix_len,
+            log_prefix_term: raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0),
+            commit_len: raft.log_storage.committed(),
+            log_entries: raft.log_storage.entries(log_prefix_len),
+        })
     }
 
     /// Commits what a majority has and returns the newly committed commands.

@@ -2,7 +2,6 @@ use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, info};
 use rocksdb::{DB, DBPinnableSlice, IteratorMode, Options, ReadOptions, WriteBatch};
@@ -14,7 +13,7 @@ use crate::types::{Command, Entry, LogIndex, Term};
 /// LSM log storage backed by RocksDB
 pub struct RocksDbLogStorage<C> {
     db: Arc<DB>,
-    log_length: AtomicU64,
+    log_length: LogIndex,
     committed_length: LogIndex,
 
     _command: PhantomData<C>, // to make compiler happy
@@ -41,7 +40,7 @@ impl<C: Command> RocksDbLogStorage<C> {
         info!("opened log at {:?} with {} entries", path, log_length);
         Ok(Self {
             db: Arc::new(db),
-            log_length: AtomicU64::new(log_length),
+            log_length,
             committed_length: 0,
             _command: PhantomData,
         })
@@ -117,7 +116,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.db
             .put(key(index), value)
             .expect("failed to write log entry");
-        self.log_length.store(index + 1, Ordering::Relaxed);
+        self.log_length = index + 1;
         index + 1
     }
 
@@ -130,8 +129,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         batch.delete_range(key(len), key(old_len)); // end is exclusive
         // todo: handle err
         self.db.write(batch).expect("failed to truncate log");
-        // todo: double check that Relaxed is enough
-        self.log_length.store(len, Ordering::Relaxed);
+        self.log_length = len;
     }
 
     fn entry(&self, index: LogIndex) -> Option<Entry<C>> {
@@ -147,7 +145,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn len(&self) -> LogIndex {
-        self.log_length.load(Ordering::Relaxed)
+        self.log_length
     }
 
     fn term(&self, index: LogIndex) -> Option<Term> {

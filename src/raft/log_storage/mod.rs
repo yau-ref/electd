@@ -7,7 +7,7 @@ pub use rocks::RocksDbLogStorage;
 use std::io;
 use std::pin::Pin;
 
-use crate::types::{Entry, LogIndex, Term};
+use crate::types::{Entry, LogIndex, PersistentState, Term};
 
 // todo: use BoxFuture here
 pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), io::Error>> + Send + 'a>>;
@@ -30,6 +30,9 @@ pub trait LogStorage<C>: Send {
     /// Returns the entries this call committed, empty if `len` is not past `committed()`.
     fn commit(&mut self, len: LogIndex) -> Vec<Entry<C>>;
     fn committed(&self) -> LogIndex;
+
+    fn persistent_state(&self) -> &PersistentState;
+    fn set_persistent_state(&mut self, state: PersistentState);
 
     fn persist(&mut self) -> PersistFuture<'_>;
 }
@@ -69,6 +72,14 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
 
     fn committed(&self) -> LogIndex {
         (**self).committed()
+    }
+
+    fn persistent_state(&self) -> &PersistentState {
+        (**self).persistent_state()
+    }
+
+    fn set_persistent_state(&mut self, state: PersistentState) {
+        (**self).set_persistent_state(state)
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {

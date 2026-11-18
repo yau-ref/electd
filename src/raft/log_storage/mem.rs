@@ -1,11 +1,12 @@
 use log::debug;
 
 use super::{LogStorage, PersistFuture};
-use crate::types::{Command, Entry, LogIndex, Term};
+use crate::types::{Command, Entry, LogIndex, PersistentState, Term};
 
 pub struct MemLogStorage<C> {
     entries: Vec<Entry<C>>,
     committed_length: LogIndex,
+    persistent_state: PersistentState,
 }
 
 impl<C> Default for MemLogStorage<C> {
@@ -13,6 +14,7 @@ impl<C> Default for MemLogStorage<C> {
         Self {
             entries: Vec::new(),
             committed_length: 0,
+            persistent_state: PersistentState::default(),
         }
     }
 }
@@ -69,6 +71,14 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
 
     fn committed(&self) -> LogIndex {
         self.committed_length
+    }
+
+    fn persistent_state(&self) -> &PersistentState {
+        &self.persistent_state
+    }
+
+    fn set_persistent_state(&mut self, state: PersistentState) {
+        self.persistent_state = state;
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {

@@ -156,7 +156,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
         match state {
-            NodeRaftState::Leader(leader) => leader.act(self, event),
+            NodeRaftState::Leader(leader) => leader.act(self, event, now),
             NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
             NodeRaftState::Follower(follower) => follower.act(self, event, now),
         }

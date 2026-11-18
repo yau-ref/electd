@@ -7,7 +7,26 @@ impl Candidate {
         event: Event<C>,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
-        // todo: reconsider tpye casting
+        // checked before the election timeout, so a message from a new leader is not lost
+        if let Event::Msg(msg) = &event {
+            let msg_term = msg.term();
+            if msg_term > self.term {
+                // a newer term exists: step down and handle the message as a follower
+                info!("Found newer term {}, going to become follower", msg_term);
+                return Follower::new(msg_term, now).act(raft, event, now);
+            }
+            if msg_term == self.term && matches!(msg, RaftMsg::AppendRequest(_)) {
+                // another node won the election in this term
+                info!("Another node is the leader of term {}", msg_term);
+                let follower = Follower {
+                    voted_for: Some(raft.own_id.clone()),
+                    ..Follower::new(self.term, now)
+                };
+                return follower.act(raft, event, now);
+            }
+        }
+
+        // todo: reconsider type casting
         if now - self.election_started > Duration::from_millis(raft.election_timeout as u64) {
             return self.on_election_timeout(now);
         }
@@ -78,11 +97,11 @@ impl Candidate {
 mod tests {
     use std::time::Instant;
 
+    use crate::raft::NodeOutput;
     use crate::raft::log_storage::LogStorage;
     use crate::raft::test_utils::{noop_entry, test_raft};
-    use crate::stm::{Candidate, Leader, NodeRaftState};
-    use crate::types::Event;
-    use crate::types::RaftMsg;
+    use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
+    use crate::types::{AppendRequest, Event, RaftMsg};
 
     #[test]
     fn on_elected_appends_noop() {
@@ -195,5 +214,83 @@ mod tests {
             new_state,
             NodeRaftState::Leader(Leader::new(term, &raft.peers))
         );
+    }
+
+    #[test]
+    fn candidate_steps_down_on_append_request_from_same_term() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        // node1 won the election in this term and sends its no-op
+        let (new_state, out) = Candidate {
+            term,
+            votes_received: 1,
+            election_started: now,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![noop_entry(term)],
+            })),
+            now,
+        );
+
+        assert_eq!(
+            new_state,
+            NodeRaftState::Follower(Follower {
+                term,
+                last_heartbeat: now,
+                leader_id: Some("node1".into()),
+                // the candidate voted for itself in this term
+                voted_for: Some("node0".into()),
+            })
+        );
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 1,
+                    accepted: true,
+                    log_length: 1,
+                    ..
+                }))] if &**recipient == "node1"
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
+        assert_eq!(raft.log_storage.entries(0), vec![noop_entry(term)]);
+    }
+
+    #[test]
+    fn candidate_steps_down_on_vote_response_with_newer_term() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) = Candidate {
+            term,
+            votes_received: 1,
+            election_started: now,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::VoteResponse {
+                term: term + 1,
+                granted: false,
+            }),
+            now,
+        );
+
+        assert_eq!(
+            new_state,
+            NodeRaftState::Follower(Follower::new(term + 1, now))
+        );
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
     }
 }

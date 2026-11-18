@@ -14,7 +14,16 @@ impl Leader {
         mut self,
         raft: &mut Raft<C, S>,
         event: Event<C>,
+        now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
+        if let Event::Msg(msg) = &event
+            && msg.term() > self.term
+        {
+            let new_term = msg.term();
+            info!("Found newer term {}, I'm not a leader anymore", new_term);
+            return Follower::new(new_term, now).act(raft, event, now);
+        }
+
         match event {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
@@ -133,11 +142,13 @@ impl Leader {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use crate::kv::KvCommand;
     use crate::raft::NodeOutput;
     use crate::raft::log_storage::LogStorage;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::stm::{Leader, NodeRaftState};
+    use crate::stm::{Follower, Leader, NodeRaftState};
     use crate::types::{AppendRequest, Event, NodeId, RaftMsg};
 
     fn expect_leader(state: NodeRaftState) -> Leader {
@@ -151,7 +162,8 @@ mod tests {
     fn leader_on_tick_sends_heartbeat() {
         let term = 0;
         let (mut raft, _, _) = test_raft(2);
-        let (new_state, out) = Leader::new(term, &raft.peers).act(&mut raft, Event::Tick);
+        let (new_state, out) =
+            Leader::new(term, &raft.peers).act(&mut raft, Event::Tick, Instant::now());
         let expected_state = NodeRaftState::Leader(Leader::new(term, &raft.peers));
         // stay in leader state
         assert_eq!(new_state, expected_state);
@@ -190,9 +202,10 @@ mod tests {
                 accepted: true,
                 log_length: 1,
             }),
+            Instant::now(),
         );
 
-        let (_, out) = expect_leader(new_state).act(&mut raft, Event::Tick);
+        let (_, out) = expect_leader(new_state).act(&mut raft, Event::Tick, Instant::now());
 
         assert_eq!(out.msgs.len(), 2, "unexpected msgs: {:?}", out.msgs);
 
@@ -231,6 +244,7 @@ mod tests {
                 accepted: true,
                 log_length: 3,
             }),
+            Instant::now(),
         );
 
         let leader = expect_leader(new_state);
@@ -249,6 +263,7 @@ mod tests {
                 accepted: true,
                 log_length: 1,
             }),
+            Instant::now(),
         );
 
         let leader = expect_leader(new_state);
@@ -275,6 +290,7 @@ mod tests {
                 accepted: true,
                 log_length: 3,
             }),
+            Instant::now(),
         );
 
         let expected = vec![
@@ -301,6 +317,7 @@ mod tests {
                 accepted: true,
                 log_length: 3,
             }),
+            Instant::now(),
         );
 
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
@@ -326,6 +343,7 @@ mod tests {
                 accepted: true,
                 log_length: 3,
             }),
+            Instant::now(),
         );
         assert_eq!(expect_leader(new_state).sent_length.get("node1"), Some(&3));
 
@@ -333,5 +351,108 @@ mod tests {
         let next_leader = Leader::new(term + 1, &raft.peers);
         assert_eq!(next_leader.sent_length.len(), raft.peers.len());
         assert!(next_leader.sent_length.values().all(|&len| len == 0));
+    }
+
+    #[test]
+    fn leader_steps_down_on_append_request_from_newer_term() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: term + 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![],
+            })),
+            now,
+        );
+
+        assert_eq!(
+            new_state,
+            NodeRaftState::Follower(Follower {
+                term: term + 1,
+                last_heartbeat: now,
+                leader_id: Some("node1".into()),
+                voted_for: None,
+            })
+        );
+        // the request is handled as a follower would handle it
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 2,
+                    accepted: true,
+                    ..
+                }))] if &**recipient == "node1"
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
+    }
+
+    #[test]
+    fn leader_steps_down_on_append_response_with_newer_term() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term: term + 1,
+                accepted: false,
+                log_length: 0,
+            }),
+            now,
+        );
+
+        assert_eq!(
+            new_state,
+            NodeRaftState::Follower(Follower::new(term + 1, now))
+        );
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
+        assert!(out.committed.is_empty());
+    }
+
+    #[test]
+    fn leader_steps_down_and_votes_on_vote_request_from_newer_term() {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let (new_state, out) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::VoteRequest {
+                candidate_id: "node1".into(),
+                term: term + 1,
+                log_length: 0,
+                log_term: 0,
+            }),
+            now,
+        );
+
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("leader should step down");
+        };
+        assert_eq!(follower.term, term + 1);
+        assert_eq!(follower.voted_for, Some("node1".into()));
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                    term: 2,
+                    granted: true,
+                }))] if &**recipient == "node1"
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
     }
 }

@@ -43,6 +43,17 @@ pub enum RaftMsg<C> {
     },
 }
 
+impl<C> RaftMsg<C> {
+    pub fn term(&self) -> Term {
+        match self {
+            RaftMsg::VoteRequest { term, .. }
+            | RaftMsg::VoteResponse { term, .. }
+            | RaftMsg::AppendResponse { term, .. } => *term,
+            RaftMsg::AppendRequest(req) => req.term,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AppendRequest<C> {
     pub leader_id: NodeId,

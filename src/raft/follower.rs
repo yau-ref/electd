@@ -118,10 +118,11 @@ impl Follower {
             },
         ));
 
+        let last_heartbeat = if agreed { now } else { self.last_heartbeat };
         (
             NodeRaftState::Follower(Follower {
-                term: term,
-                last_heartbeat: now,
+                term,
+                last_heartbeat,
                 voted_for,
                 leader_id,
                 ..self

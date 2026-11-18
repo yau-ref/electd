@@ -28,17 +28,20 @@ impl Leader {
             Event::Tick => self.on_tick(raft),
             Event::Msg(RaftMsg::AppendResponse {
                 sender,
+                term,
                 log_length,
                 accepted,
-                ..
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
+                if term != self.term || !accepted {
+                    debug!(
+                        "Ignoring AppendResponse from {} term={} accepted={}",
+                        sender, term, accepted
+                    );
+                    return (NodeRaftState::Leader(self), StepOutput::default());
+                }
                 self.sent_length.insert(sender, log_length);
-                let committed = if accepted {
-                    self.commit_log(raft)
-                } else {
-                    vec![]
-                };
+                let committed = self.commit_log(raft);
                 (
                     NodeRaftState::Leader(self),
                     StepOutput {

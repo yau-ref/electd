@@ -145,17 +145,16 @@ impl Follower {
             commit_len,
         } = req;
 
-        let state = if sender_term > self.term {
+        let mut state = self;
+        if sender_term > state.term {
             info!("Got new leader = {:?}, term = {}", &sender, sender_term);
-            Follower {
-                term: sender_term,
-                leader_id: Some(sender.clone()),
-                voted_for: None,
-                ..self
-            }
-        } else {
-            self
-        };
+            state.term = sender_term;
+            state.voted_for = None;
+        }
+        // there is only one leader per term, so the sender is our leader
+        if sender_term == state.term {
+            state.leader_id = Some(sender.clone());
+        }
 
         let local_log_prefix_term = raft.log_storage.prefix_term(log_prefix_len).unwrap_or(0);
 
@@ -190,7 +189,8 @@ impl Follower {
         let response = NodeOutput::One((
             sender,
             RaftMsg::AppendResponse {
-                term: sender_term,
+                // our own term, so a stale leader can see that it is stale
+                term: state.term,
                 accepted,
                 sender: raft.own_id.clone(),
                 log_length: raft.log_storage.len(),

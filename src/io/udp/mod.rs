@@ -30,13 +30,13 @@ pub fn transport<C: Command>(socket: UdpSocket, peers: Vec<Peer>) -> Transport<C
     }
 }
 
-pub async fn node_socket(cfg: &conf::ElectdConfig) -> UdpSocket {
+pub async fn node_socket(cfg: &conf::ElectdConfig) -> std::io::Result<UdpSocket> {
     let this_node_addr = cfg
         .nodes
         .get(&cfg.id)
         .expect("node id should be in the list of nodes");
 
-    let udp = tokio::net::UdpSocket::bind(this_node_addr).await.unwrap();
-    info!("UDP socket bound to {}", udp.local_addr().unwrap());
-    udp
+    let udp = tokio::net::UdpSocket::bind(this_node_addr).await?;
+    info!("UDP socket bound to {}", udp.local_addr()?);
+    Ok(udp)
 }

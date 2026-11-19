@@ -261,7 +261,12 @@ mod tests {
         }
 
         fn persist(&mut self) -> PersistFuture<'_> {
-            Box::pin(async { Err(LogStorageError::backend("disk full")) })
+            let result = if self.0.persistent_state().term > 0 {
+                Err(LogStorageError::backend("disk full"))
+            } else {
+                Ok(())
+            };
+            Box::pin(async move { result })
         }
     }
 
@@ -282,7 +287,9 @@ mod tests {
             FailingPersistStorage(MemLogStorage::new()),
         );
 
-        // a follower answers a vote request, so this step has a message to send
+        // a follower answers a vote request, so this step has a message to send.
+        // run() also sees a tick at the start, and select! picks the order at random.
+        // The tick keeps term 0, so its persist succeeds: only the vote step can fail.
         node_sender
             .send(Event::Msg(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
@@ -298,6 +305,7 @@ mod tests {
             .await
             .expect("raft did not stop after a failed persist");
 
+        // persist fails only at term 1, so this error also shows that the vote step ran
         assert!(
             matches!(result, Err(LogStorageError::Backend(_))),
             "unexpected result: {:?}",

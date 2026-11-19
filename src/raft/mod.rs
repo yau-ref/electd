@@ -9,7 +9,7 @@ use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::types::*;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
-use log_storage::LogStorage;
+use log_storage::{LogStorage, LogStorageError};
 use rand;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -122,7 +122,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), std::io::Error> {
+    pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), LogStorageError> {
         let mut state = NodeRaftState::default();
 
         // todo: consider setting interval.set_missed_tick_behavior
@@ -136,10 +136,9 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             if let Event::Msg(_) = event {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
-            let (new_state, output) = self.tick(state, event, Instant::now());
+            let (new_state, output) = self.tick(state, event, Instant::now())?;
             // todo: also need to persist term and vote
-            // todo: handle err
-            let _ = self.log_storage.persist().await;
+            self.log_storage.persist().await?;
             Self::send_output(&self.node_output, &self.stm_output, output).await;
             state = new_state
         }
@@ -154,7 +153,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         state: NodeRaftState,
         event: Event<C>,
         now: Instant,
-    ) -> (NodeRaftState, StepOutput<C>) {
+    ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         match state {
             NodeRaftState::Leader(leader) => leader.act(self, event, now),
             NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
@@ -176,5 +175,101 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             // todo: handle err
             let _ = node_output.send(msg).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::StreamExt;
+    use tokio::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{NodeOutput, Raft};
+    use crate::io::event_stream;
+    use crate::kv::KvCommand;
+    use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
+    use crate::types::{Entry, Event, LogIndex, RaftMsg, Term};
+
+    /// Memory storage where every `persist()` fails, like on a full disk.
+    struct FailingPersistStorage(MemLogStorage<KvCommand>);
+
+    impl LogStorage<KvCommand> for FailingPersistStorage {
+        fn append(&mut self, entry: Entry<KvCommand>) -> Result<LogIndex, LogStorageError> {
+            self.0.append(entry)
+        }
+
+        fn truncate(&mut self, len: LogIndex) -> Result<(), LogStorageError> {
+            self.0.truncate(len)
+        }
+
+        fn entry(&self, index: LogIndex) -> Result<Option<Entry<KvCommand>>, LogStorageError> {
+            self.0.entry(index)
+        }
+
+        fn entries(&self, from_index: LogIndex) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
+            self.0.entries(from_index)
+        }
+
+        fn len(&self) -> LogIndex {
+            self.0.len()
+        }
+
+        fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError> {
+            self.0.term(index)
+        }
+
+        fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
+            self.0.commit(len)
+        }
+
+        fn committed(&self) -> LogIndex {
+            self.0.committed()
+        }
+
+        fn persist(&mut self) -> PersistFuture<'_> {
+            Box::pin(async { Err(LogStorageError::backend("disk full")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn run_stops_without_sending_when_persist_fails() {
+        // senders are kept alive, so the event stream does not end by itself
+        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
+        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
+        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
+        let raft = Raft::new_simple(
+            "node0".into(),
+            vec!["node1".into()],
+            app_msgs.boxed(),
+            node_msgs.boxed(),
+            node_output_sender,
+            stm_output_sender,
+            FailingPersistStorage(MemLogStorage::new()),
+        );
+
+        // a follower answers a vote request, so this step has a message to send
+        node_sender
+            .send(Event::Msg(RaftMsg::VoteRequest {
+                candidate_id: "node1".into(),
+                term: 1,
+                log_length: 0,
+                log_term: 0,
+            }))
+            .await
+            .unwrap();
+
+        let run = raft.run(CancellationToken::new());
+        let result = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("raft did not stop after a failed persist");
+
+        assert!(
+            matches!(result, Err(LogStorageError::Backend(_))),
+            "unexpected result: {:?}",
+            result
+        );
+        // run() has returned and dropped its sender: the stream ends without any message
+        assert!(node_output.next().await.is_none(), "a message was sent");
     }
 }

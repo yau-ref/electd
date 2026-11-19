@@ -35,7 +35,13 @@ async fn main() -> ExitCode {
     );
     let http_addr = SocketAddr::new(own_addr.ip(), cfg.http_api_port);
 
-    let socket = udp::node_socket(&cfg).await;
+    let socket = match udp::node_socket(&cfg).await {
+        Ok(socket) => socket,
+        Err(err) => {
+            error!("failed to bind to {}: {}", own_addr, err);
+            return ExitCode::FAILURE;
+        }
+    };
     let transport = udp::transport::<KvCommand>(socket, peers(&cfg));
     let node = match Node::new(&cfg, transport) {
         Ok(node) => node,

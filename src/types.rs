@@ -64,6 +64,12 @@ pub struct AppendRequest<C> {
     pub log_entries: Vec<Entry<C>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistentState {
+    pub term: Term,
+    pub vote: Option<NodeId>,
+}
+
 // need command index
 // also need last committed index
 

@@ -3,23 +3,36 @@ use std::path::Path;
 use std::sync::Arc;
 
 use log::{debug, info};
-use rocksdb::{DB, DBPinnableSlice, IteratorMode, Options, ReadOptions, WriteBatch};
+use rocksdb::{
+    ColumnFamily, DB, DBPinnableSlice, DEFAULT_COLUMN_FAMILY_NAME, IteratorMode, Options,
+    ReadOptions, WriteBatch,
+};
 use serde::Deserialize;
 
 use super::{LogStorage, LogStorageError, PersistFuture};
-use crate::types::{Command, Entry, LogIndex, Term};
+use crate::types::{Command, Entry, LogIndex, PersistentState, Term};
+
+const LOG_CF: &str = DEFAULT_COLUMN_FAMILY_NAME; // for log
+const META_CF: &str = "meta"; // for extra info
+const PERSISTENT_STATE_KEY: &[u8] = b"persistent_state"; // vote and term
 
 /// LSM log storage backed by RocksDB
 pub struct RocksDbLogStorage<C> {
     db: Arc<DB>,
     log_length: LogIndex,
     committed_length: LogIndex,
+    persistent_state: PersistentState,
 
     _command: PhantomData<C>, // to make compiler happy
 }
 
 fn key(index: LogIndex) -> [u8; 8] {
     index.to_be_bytes()
+}
+
+fn meta_cf(db: &DB) -> &ColumnFamily {
+    db.cf_handle(META_CF)
+        .expect("meta column family is created on open")
 }
 
 fn index_from_key(key: &[u8]) -> LogIndex {
@@ -32,16 +45,35 @@ impl<C: Command> RocksDbLogStorage<C> {
         let path = path.as_ref();
         let mut opts = Options::default();
         opts.create_if_missing(true);
-        // todo: using default column family for now
-        let db = DB::open(&opts, path).map_err(LogStorageError::backend)?;
+        opts.create_missing_column_families(true);
+        let db = DB::open_cf(&opts, path, [LOG_CF, META_CF]).map_err(LogStorageError::backend)?;
         let log_length = Self::load_log_length(&db)?;
-        info!("opened log at {:?} with {} entries", path, log_length);
+        let persistent_state = Self::load_persistent_state(&db)?;
+        info!(
+            "opened log at {:?} with {} entries, {:?}",
+            path, log_length, persistent_state
+        );
         Ok(Self {
             db: Arc::new(db),
             log_length,
             committed_length: 0,
+            persistent_state,
             _command: PhantomData,
         })
+    }
+
+    fn load_persistent_state(db: &DB) -> Result<PersistentState, LogStorageError> {
+        let state = match db
+            .get_pinned_cf(meta_cf(db), PERSISTENT_STATE_KEY)
+            .map_err(LogStorageError::backend)?
+        {
+            // todo: handle err
+            Some(bytes) => {
+                serde_json::from_slice(&bytes).expect("failed to decode persistent state")
+            }
+            None => PersistentState::default(),
+        };
+        Ok(state)
     }
 
     fn load_log_length(db: &DB) -> Result<LogIndex, LogStorageError> {
@@ -176,6 +208,19 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.committed_length
     }
 
+    fn persistent_state(&self) -> &PersistentState {
+        &self.persistent_state
+    }
+
+    fn set_persistent_state(&mut self, state: PersistentState) {
+        // todo: handle err
+        let value = serde_json::to_vec(&state).expect("failed to encode persistent state");
+        self.db
+            .put_cf(meta_cf(&self.db), PERSISTENT_STATE_KEY, value)
+            .expect("failed to write persistent state");
+        self.persistent_state = state;
+    }
+
     fn persist(&mut self) -> PersistFuture<'_> {
         Box::pin(Self::sync_wal(Arc::clone(&self.db)))
     }
@@ -194,7 +239,7 @@ mod tests {
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, RocksDbLogStorage};
     use crate::raft::test_utils::set_entry;
-    use crate::types::Entry;
+    use crate::types::{Entry, PersistentState};
 
     /// `count` entries, entry `i` has term `i`.
     fn test_entries(count: u32) -> Vec<Entry<KvCommand>> {
@@ -333,6 +378,42 @@ mod tests {
         // the other entries are still readable
         assert_eq!(storage.term(0)?, Some(1));
         assert_eq!(storage.term(2)?, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_storage_has_default_persistent_state() -> Result<(), LogStorageError> {
+        let dir = tempfile::tempdir().unwrap();
+
+        let storage = open(&dir)?;
+
+        assert_eq!(
+            storage.persistent_state(),
+            &PersistentState {
+                term: 0,
+                vote: None
+            }
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn persistent_state_survives_reopen() -> Result<(), LogStorageError> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = PersistentState {
+            term: 5,
+            vote: Some("node1".into()),
+        };
+        {
+            let mut storage = open(&dir)?;
+            storage.set_persistent_state(state.clone());
+            storage.persist().await?;
+            // dropped here: RocksDB locks the directory while it is open
+        }
+
+        let storage = open(&dir)?;
+
+        assert_eq!(storage.persistent_state(), &state);
         Ok(())
     }
 }

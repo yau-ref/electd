@@ -82,10 +82,10 @@ impl Follower {
         log_length: u64,
         log_term: Term,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        let voted_for = if suggested_term > self.term {
-            None
+        let (voted_for, leader_id) = if suggested_term > self.term {
+            (None, None)
         } else {
-            self.voted_for
+            (self.voted_for, self.leader_id)
         };
         let term = suggested_term.max(self.term);
 
@@ -102,12 +102,6 @@ impl Follower {
             Some(candidate_id.clone())
         } else {
             voted_for
-        };
-
-        let leader_id = if agreed {
-            Some(candidate_id.clone())
-        } else {
-            self.leader_id
         };
 
         let response = NodeOutput::One((

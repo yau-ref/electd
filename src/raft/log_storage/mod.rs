@@ -6,7 +6,7 @@ pub use rocks::RocksDbLogStorage;
 
 use std::pin::Pin;
 
-use crate::types::{Entry, LogIndex, Term};
+use crate::types::{Entry, LogIndex, PersistentState, Term};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
@@ -56,6 +56,9 @@ pub trait LogStorage<C>: Send {
     fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError>;
     fn committed(&self) -> LogIndex;
 
+    fn persistent_state(&self) -> &PersistentState;
+    fn set_persistent_state(&mut self, state: PersistentState);
+
     fn persist(&mut self) -> PersistFuture<'_>;
 }
 
@@ -94,6 +97,14 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
 
     fn committed(&self) -> LogIndex {
         (**self).committed()
+    }
+
+    fn persistent_state(&self) -> &PersistentState {
+        (**self).persistent_state()
+    }
+
+    fn set_persistent_state(&mut self, state: PersistentState) {
+        (**self).set_persistent_state(state)
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {

@@ -18,6 +18,8 @@ pub enum LogStorageError {
     Serialization { index: LogIndex, cause: BoxError },
     #[error("cannot serialize persistent state: {0}")]
     StateSerialization(BoxError),
+    #[error("log entry {index} is missing")]
+    MissingEntry { index: LogIndex },
 }
 
 impl LogStorageError {

@@ -96,9 +96,15 @@ impl<C: Command> RocksDbLogStorage<C> {
         if index >= self.len() {
             return Ok(None);
         }
-        self.db
+        let bytes = self
+            .db
             .get_pinned(key(index))
-            .map_err(LogStorageError::backend)
+            .map_err(LogStorageError::backend)?;
+
+        match bytes {
+            Some(bytes) => Ok(Some(bytes)),
+            None => Err(LogStorageError::MissingEntry { index }),
+        }
     }
 
     fn entries_range(
@@ -118,15 +124,22 @@ impl<C: Command> RocksDbLogStorage<C> {
         iter.seek(key(from_index));
 
         let mut entries = Vec::with_capacity((to - from_index) as usize);
-        // the log has no gaps, so the n-th value is entry `from_index + n`
+        // keys come in order, so each key must be the next index: a different key means a gap
         let mut index = from_index;
-        while let Some(value) = iter.value() {
+        while let Some((key, value)) = iter.item() {
+            if index_from_key(key) != index {
+                return Err(LogStorageError::MissingEntry { index });
+            }
             entries.push(Self::decode_entry(index, value)?);
             index += 1;
             iter.next();
         }
         // the iterator stops on a read error too, this tells the two cases apart
         iter.status().map_err(LogStorageError::backend)?;
+        // the iterator ended early: the entries at the end of the range are missing
+        if index < to {
+            return Err(LogStorageError::MissingEntry { index });
+        }
         Ok(entries)
     }
 
@@ -377,6 +390,61 @@ mod tests {
         // the other entries are still readable
         assert_eq!(storage.term(0)?, Some(1));
         assert_eq!(storage.term(2)?, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_entry_is_an_error_not_the_end_of_the_log() -> Result<(), LogStorageError> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open(&dir)?;
+        append_all(&mut storage, &test_entries(3))?;
+        // remove entry 1, so the log has a gap
+        storage.db.delete(key(1)).unwrap();
+
+        assert!(
+            matches!(
+                storage.term(1),
+                Err(LogStorageError::MissingEntry { index: 1 })
+            ),
+            "term(1) should fail"
+        );
+        assert!(
+            matches!(
+                storage.entry(1),
+                Err(LogStorageError::MissingEntry { index: 1 })
+            ),
+            "entry(1) should fail"
+        );
+        assert!(
+            matches!(
+                storage.entries(0),
+                Err(LogStorageError::MissingEntry { index: 1 })
+            ),
+            "entries(0) should fail at index 1"
+        );
+        // the other entries are still readable
+        assert_eq!(storage.term(0)?, Some(1));
+        assert_eq!(storage.term(2)?, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_last_entry_is_an_error() -> Result<(), LogStorageError> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = open(&dir)?;
+        append_all(&mut storage, &test_entries(3))?;
+        // remove the last entry: len() still says 3
+        storage.db.delete(key(2)).unwrap();
+
+        assert!(
+            matches!(
+                storage.entries(0),
+                Err(LogStorageError::MissingEntry { index: 2 })
+            ),
+            "entries(0) should fail at index 2"
+        );
+        // past the end of the log is still not an error
+        assert_eq!(storage.term(3)?, None);
         Ok(())
     }
 

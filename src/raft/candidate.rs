@@ -28,7 +28,7 @@ impl Candidate {
 
         // todo: reconsider type casting
         if now - self.election_started > Duration::from_millis(raft.election_timeout as u64) {
-            return self.on_election_timeout(now);
+            return self.on_election_timeout(&raft.own_id, now);
         }
 
         match event {
@@ -40,14 +40,19 @@ impl Candidate {
         }
     }
 
-    fn on_election_timeout<C>(self, now: Instant) -> (NodeRaftState, StepOutput<C>) {
+    fn on_election_timeout<C>(
+        self,
+        own_id: &NodeId,
+        now: Instant,
+    ) -> (NodeRaftState, StepOutput<C>) {
         info!("Restarting elections as timeout reached!");
         (
             NodeRaftState::Follower(Follower {
                 term: self.term,
                 last_heartbeat: now,
                 leader_id: None,
-                voted_for: None,
+                // recording self-vote
+                voted_for: Some(own_id.clone()),
             }),
             StepOutput::default(),
         )

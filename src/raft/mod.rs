@@ -123,7 +123,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), std::io::Error> {
-        let mut state = NodeRaftState::default();
+        let mut state = self.initial_state(Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
         let mut ticks = interval(Duration::from_millis(HEARTBEAT_MILLIS));
@@ -137,9 +137,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
                 info!("\x1b[31m{}\x1b[0m | event = {:?}", &state, event);
             }
             let (new_state, output) = self.tick(state, event, Instant::now());
-            // todo: also need to persist term and vote
-            // todo: handle err
-            let _ = self.log_storage.persist().await;
+            // todo: add error handling
+            let _ = self.persist_state_and_log(&new_state).await;
             Self::send_output(&self.node_output, &self.stm_output, output).await;
             state = new_state
         }
@@ -147,6 +146,30 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         info!("raft stopped in state {}", state);
         // each event is already persisted above, this one also reports the error
         self.log_storage.persist().await
+    }
+
+    fn initial_state(&self, now: Instant) -> NodeRaftState {
+        let PersistentState { term, vote } = self.log_storage.persistent_state().clone();
+        NodeRaftState::Follower(Follower {
+            voted_for: vote,
+            ..Follower::new(term, now)
+        })
+    }
+
+    async fn persist_state_and_log(
+        &mut self,
+        new_state: &NodeRaftState,
+    ) -> Result<(), std::io::Error> {
+        self.save_persistent_state(&new_state);
+        // todo handle it
+        self.log_storage.persist().await
+    }
+
+    fn save_persistent_state(&mut self, state: &NodeRaftState) {
+        let new_state = state.persistent_state(&self.own_id);
+        if &new_state != self.log_storage.persistent_state() {
+            self.log_storage.set_persistent_state(new_state);
+        }
     }
 
     fn tick(
@@ -176,5 +199,46 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             // todo: handle err
             let _ = node_output.send(msg).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crate::raft::NodeOutput;
+    use crate::raft::log_storage::LogStorage;
+    use crate::raft::test_utils::test_raft;
+    use crate::types::{Event, PersistentState, RaftMsg};
+
+    #[test]
+    fn restarted_node_does_not_vote_twice_in_same_term() {
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+        // before the restart the node voted for node1 in term 5
+        raft.log_storage.set_persistent_state(PersistentState {
+            term: 5,
+            vote: Some("node1".into()),
+        });
+
+        let state = raft.initial_state(now);
+        let (_, out) = raft.tick(
+            state,
+            Event::Msg(RaftMsg::VoteRequest {
+                term: 5,
+                candidate_id: "node2".into(),
+                log_length: 0,
+                log_term: 0,
+            }),
+            now,
+        );
+
+        assert!(matches!(
+            out.msgs.as_slice(),
+            [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                term: 5,
+                granted: false,
+            }))] if &**recipient == "node2"
+        ));
     }
 }

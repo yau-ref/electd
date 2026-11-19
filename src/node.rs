@@ -110,6 +110,7 @@ impl<C: Command> Node<C> {
             stop_all_on_exit(self.shutdown, self.stm_output),
         );
         info!("node stopped");
+        // todo: would be better to log all errors instead of just failing on the fist one
         raft?;
         recv_loop?;
         send_loop?;

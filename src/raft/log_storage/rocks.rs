@@ -67,9 +67,8 @@ impl<C: Command> RocksDbLogStorage<C> {
             .get_pinned_cf(meta_cf(db), PERSISTENT_STATE_KEY)
             .map_err(LogStorageError::backend)?
         {
-            // todo: handle err
             Some(bytes) => {
-                serde_json::from_slice(&bytes).expect("failed to decode persistent state")
+                serde_json::from_slice(&bytes).map_err(LogStorageError::state_serialization)?
             }
             None => PersistentState::default(),
         };
@@ -212,13 +211,13 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         &self.persistent_state
     }
 
-    fn set_persistent_state(&mut self, state: PersistentState) {
-        // todo: handle err
-        let value = serde_json::to_vec(&state).expect("failed to encode persistent state");
+    fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
+        let value = serde_json::to_vec(&state).map_err(LogStorageError::state_serialization)?;
         self.db
             .put_cf(meta_cf(&self.db), PERSISTENT_STATE_KEY, value)
-            .expect("failed to write persistent state");
+            .map_err(LogStorageError::backend)?;
         self.persistent_state = state;
+        Ok(())
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {
@@ -235,7 +234,7 @@ pub struct EntryTerm {
 mod tests {
     use tempfile::TempDir;
 
-    use super::key;
+    use super::{PERSISTENT_STATE_KEY, key, meta_cf};
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, RocksDbLogStorage};
     use crate::raft::test_utils::set_entry;
@@ -406,7 +405,7 @@ mod tests {
         };
         {
             let mut storage = open(&dir)?;
-            storage.set_persistent_state(state.clone());
+            storage.set_persistent_state(state.clone())?;
             storage.persist().await?;
             // dropped here: RocksDB locks the directory while it is open
         }
@@ -414,6 +413,29 @@ mod tests {
         let storage = open(&dir)?;
 
         assert_eq!(storage.persistent_state(), &state);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn broken_persistent_state_fails_open() -> Result<(), LogStorageError> {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut storage = open(&dir)?;
+            // overwrite the state with bytes that are not a valid state
+            storage
+                .db
+                .put_cf(meta_cf(&storage.db), PERSISTENT_STATE_KEY, b"not a state")
+                .unwrap();
+            storage.persist().await?;
+            // dropped here: RocksDB locks the directory while it is open
+        }
+
+        let result = open(&dir);
+
+        assert!(
+            matches!(result, Err(LogStorageError::StateSerialization(_))),
+            "open should fail on a broken persistent state"
+        );
         Ok(())
     }
 }

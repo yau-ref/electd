@@ -159,15 +159,16 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         &mut self,
         new_state: &NodeRaftState,
     ) -> Result<(), LogStorageError> {
-        self.save_persistent_state(&new_state);
+        self.save_persistent_state(new_state)?;
         self.log_storage.persist().await
     }
 
-    fn save_persistent_state(&mut self, state: &NodeRaftState) {
+    fn save_persistent_state(&mut self, state: &NodeRaftState) -> Result<(), LogStorageError> {
         let new_state = state.persistent_state(&self.own_id);
         if &new_state != self.log_storage.persistent_state() {
-            self.log_storage.set_persistent_state(new_state);
+            self.log_storage.set_persistent_state(new_state)?;
         }
+        Ok(())
     }
 
     fn tick(
@@ -255,7 +256,7 @@ mod tests {
             self.0.persistent_state()
         }
 
-        fn set_persistent_state(&mut self, state: PersistentState) {
+        fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
             self.0.set_persistent_state(state)
         }
 
@@ -314,7 +315,7 @@ mod tests {
         raft.log_storage.set_persistent_state(PersistentState {
             term: 5,
             vote: Some("node1".into()),
-        });
+        })?;
 
         let state = raft.initial_state(now);
         let (_, out) = raft.tick(

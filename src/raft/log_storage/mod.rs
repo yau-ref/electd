@@ -16,6 +16,8 @@ pub enum LogStorageError {
     Backend(BoxError),
     #[error("cannot serialize log entry {index}: {cause}")]
     Serialization { index: LogIndex, cause: BoxError },
+    #[error("cannot serialize persistent state: {0}")]
+    StateSerialization(BoxError),
 }
 
 impl LogStorageError {
@@ -28,6 +30,10 @@ impl LogStorageError {
             index,
             cause: err.into(),
         }
+    }
+
+    pub(crate) fn state_serialization(err: impl Into<BoxError>) -> Self {
+        Self::StateSerialization(err.into())
     }
 }
 
@@ -57,7 +63,8 @@ pub trait LogStorage<C>: Send {
     fn committed(&self) -> LogIndex;
 
     fn persistent_state(&self) -> &PersistentState;
-    fn set_persistent_state(&mut self, state: PersistentState);
+    /// Writes the state. It is durable only after the next `persist()`.
+    fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError>;
 
     fn persist(&mut self) -> PersistFuture<'_>;
 }
@@ -103,7 +110,7 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
         (**self).persistent_state()
     }
 
-    fn set_persistent_state(&mut self, state: PersistentState) {
+    fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
         (**self).set_persistent_state(state)
     }
 

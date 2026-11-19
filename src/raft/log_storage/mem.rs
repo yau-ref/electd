@@ -80,8 +80,9 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
         &self.persistent_state
     }
 
-    fn set_persistent_state(&mut self, state: PersistentState) {
+    fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
         self.persistent_state = state;
+        Ok(())
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {

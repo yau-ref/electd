@@ -262,7 +262,7 @@ mod tests {
 
         fn persist(&mut self) -> PersistFuture<'_> {
             let result = if self.0.persistent_state().term > 0 {
-                Err(LogStorageError::backend("disk full"))
+                Err(LogStorageError::Backend("disk full".into()))
             } else {
                 Ok(())
             };

@@ -14,29 +14,16 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub enum LogStorageError {
     #[error("log storage backend failed: {0}")]
     Backend(BoxError),
-    #[error("cannot serialize log entry {index}: {cause}")]
-    Serialization { index: LogIndex, cause: BoxError },
-    #[error("cannot serialize persistent state: {0}")]
-    StateSerialization(BoxError),
+    #[error("cannot encode log entry {index}: {cause}")]
+    EncodeEntry { index: LogIndex, cause: BoxError },
+    #[error("cannot decode log entry {index}: {cause}")]
+    DecodeEntry { index: LogIndex, cause: BoxError },
+    #[error("cannot encode persistent state: {0}")]
+    EncodeState(BoxError),
+    #[error("cannot decode persistent state: {0}")]
+    DecodeState(BoxError),
     #[error("log entry {index} is missing")]
     MissingEntry { index: LogIndex },
-}
-
-impl LogStorageError {
-    pub(crate) fn backend(err: impl Into<BoxError>) -> Self {
-        Self::Backend(err.into())
-    }
-
-    pub(crate) fn serialization(index: LogIndex, err: impl Into<BoxError>) -> Self {
-        Self::Serialization {
-            index,
-            cause: err.into(),
-        }
-    }
-
-    pub(crate) fn state_serialization(err: impl Into<BoxError>) -> Self {
-        Self::StateSerialization(err.into())
-    }
 }
 
 // todo: use BoxFuture here

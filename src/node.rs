@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
-use crate::raft::{Raft, RaftError};
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
+use crate::raft::{Raft, RaftError};
 use crate::types::{Command, Event};
 
 #[derive(Debug, thiserror::Error)]

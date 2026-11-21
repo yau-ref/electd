@@ -144,7 +144,8 @@ impl<C: Command> RocksDbLogStorage<C> {
             iter.next();
         }
         // the iterator stops on a read error too, this tells the two cases apart
-        iter.status().map_err(|err| LogStorageError::Backend(err.into()))?;
+        iter.status()
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         // the iterator ended early: the entries at the end of the range are missing
         if index < to {
             return Err(LogStorageError::MissingEntry { index });
@@ -186,7 +187,9 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         }
         let mut batch = WriteBatch::default();
         batch.delete_range(key(len), key(old_len)); // end is exclusive
-        self.db.write(batch).map_err(|err| LogStorageError::Backend(err.into()))?;
+        self.db
+            .write(batch)
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.log_length = len;
         Ok(())
     }
@@ -241,8 +244,8 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
-        let value = serde_json::to_vec(&state)
-            .map_err(|err| LogStorageError::EncodeState(err.into()))?;
+        let value =
+            serde_json::to_vec(&state).map_err(|err| LogStorageError::EncodeState(err.into()))?;
         self.db
             .put_cf(meta_cf(&self.db), PERSISTENT_STATE_KEY, value)
             .map_err(|err| LogStorageError::Backend(err.into()))?;

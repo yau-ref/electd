@@ -24,6 +24,8 @@ pub enum LogStorageError {
     DecodeState(BoxError),
     #[error("log entry {index} is missing")]
     MissingEntry { index: LogIndex },
+    #[error("log key {key:02x?} is not a valid entry index")]
+    InvalidKey { key: Vec<u8> },
 }
 
 // todo: use BoxFuture here

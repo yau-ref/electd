@@ -35,9 +35,12 @@ fn meta_cf(db: &DB) -> &ColumnFamily {
         .expect("meta column family is created on open")
 }
 
-fn index_from_key(key: &[u8]) -> LogIndex {
-    let bytes: [u8; 8] = key.try_into().expect("log keys are 8 bytes long");
-    LogIndex::from_be_bytes(bytes)
+fn index_from_key(key: &[u8]) -> Result<LogIndex, LogStorageError> {
+    // log keys are 8 bytes long, any other length means broken data
+    let bytes: [u8; 8] = key
+        .try_into()
+        .map_err(|_| LogStorageError::InvalidKey { key: key.to_vec() })?;
+    Ok(LogIndex::from_be_bytes(bytes))
 }
 
 impl<C: Command> RocksDbLogStorage<C> {
@@ -80,7 +83,10 @@ impl<C: Command> RocksDbLogStorage<C> {
         match db.iterator(IteratorMode::End).next() {
             Some(item) => {
                 let (key, _) = item.map_err(|err| LogStorageError::Backend(err.into()))?;
-                Ok(index_from_key(&key) + 1)
+                // with LogIndex::MAX as the last index, the length does not fit in LogIndex
+                index_from_key(&key)?
+                    .checked_add(1)
+                    .ok_or_else(|| LogStorageError::InvalidKey { key: key.to_vec() })
             }
             None => Ok(0),
         }
@@ -130,7 +136,7 @@ impl<C: Command> RocksDbLogStorage<C> {
         // keys come in order, so each key must be the next index: a different key means a gap
         let mut index = from_index;
         while let Some((key, value)) = iter.item() {
-            if index_from_key(key) != index {
+            if index_from_key(key)? != index {
                 return Err(LogStorageError::MissingEntry { index });
             }
             entries.push(Self::decode_entry(index, value)?);

@@ -35,9 +35,12 @@ fn meta_cf(db: &DB) -> &ColumnFamily {
         .expect("meta column family is created on open")
 }
 
-fn index_from_key(key: &[u8]) -> LogIndex {
-    let bytes: [u8; 8] = key.try_into().expect("log keys are 8 bytes long");
-    LogIndex::from_be_bytes(bytes)
+fn index_from_key(key: &[u8]) -> Result<LogIndex, LogStorageError> {
+    // log keys are 8 bytes long, any other length means broken data
+    let bytes: [u8; 8] = key
+        .try_into()
+        .map_err(|_| LogStorageError::InvalidKey { key: key.to_vec() })?;
+    Ok(LogIndex::from_be_bytes(bytes))
 }
 
 impl<C: Command> RocksDbLogStorage<C> {
@@ -46,7 +49,8 @@ impl<C: Command> RocksDbLogStorage<C> {
         let mut opts = Options::default();
         opts.create_if_missing(true);
         opts.create_missing_column_families(true);
-        let db = DB::open_cf(&opts, path, [LOG_CF, META_CF]).map_err(LogStorageError::backend)?;
+        let db = DB::open_cf(&opts, path, [LOG_CF, META_CF])
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         let log_length = Self::load_log_length(&db)?;
         let persistent_state = Self::load_persistent_state(&db)?;
         info!(
@@ -65,11 +69,10 @@ impl<C: Command> RocksDbLogStorage<C> {
     fn load_persistent_state(db: &DB) -> Result<PersistentState, LogStorageError> {
         let state = match db
             .get_pinned_cf(meta_cf(db), PERSISTENT_STATE_KEY)
-            .map_err(LogStorageError::backend)?
+            .map_err(|err| LogStorageError::Backend(err.into()))?
         {
-            Some(bytes) => {
-                serde_json::from_slice(&bytes).map_err(LogStorageError::state_serialization)?
-            }
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|err| LogStorageError::DecodeState(err.into()))?,
             None => PersistentState::default(),
         };
         Ok(state)
@@ -79,15 +82,21 @@ impl<C: Command> RocksDbLogStorage<C> {
         // the last key is the index of the last entry
         match db.iterator(IteratorMode::End).next() {
             Some(item) => {
-                let (key, _) = item.map_err(LogStorageError::backend)?;
-                Ok(index_from_key(&key) + 1)
+                let (key, _) = item.map_err(|err| LogStorageError::Backend(err.into()))?;
+                // with LogIndex::MAX as the last index, the length does not fit in LogIndex
+                index_from_key(&key)?
+                    .checked_add(1)
+                    .ok_or_else(|| LogStorageError::InvalidKey { key: key.to_vec() })
             }
             None => Ok(0),
         }
     }
 
     fn decode_entry(index: LogIndex, bytes: &[u8]) -> Result<Entry<C>, LogStorageError> {
-        serde_json::from_slice(bytes).map_err(|err| LogStorageError::serialization(index, err))
+        serde_json::from_slice(bytes).map_err(|err| LogStorageError::DecodeEntry {
+            index,
+            cause: err.into(),
+        })
     }
 
     /// Raw encoded entry at `index`, without copying it out of RocksDB.
@@ -99,7 +108,7 @@ impl<C: Command> RocksDbLogStorage<C> {
         let bytes = self
             .db
             .get_pinned(key(index))
-            .map_err(LogStorageError::backend)?;
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
 
         match bytes {
             Some(bytes) => Ok(Some(bytes)),
@@ -127,7 +136,7 @@ impl<C: Command> RocksDbLogStorage<C> {
         // keys come in order, so each key must be the next index: a different key means a gap
         let mut index = from_index;
         while let Some((key, value)) = iter.item() {
-            if index_from_key(key) != index {
+            if index_from_key(key)? != index {
                 return Err(LogStorageError::MissingEntry { index });
             }
             entries.push(Self::decode_entry(index, value)?);
@@ -135,7 +144,8 @@ impl<C: Command> RocksDbLogStorage<C> {
             iter.next();
         }
         // the iterator stops on a read error too, this tells the two cases apart
-        iter.status().map_err(LogStorageError::backend)?;
+        iter.status()
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         // the iterator ended early: the entries at the end of the range are missing
         if index < to {
             return Err(LogStorageError::MissingEntry { index });
@@ -146,8 +156,10 @@ impl<C: Command> RocksDbLogStorage<C> {
     async fn sync_wal(db: Arc<DB>) -> Result<(), LogStorageError> {
         tokio::task::spawn_blocking(move || db.flush_wal(true))
             .await
-            .map_err(LogStorageError::backend)? // the task panicked or was cancelled
-            .map_err(LogStorageError::backend)?; // rocksdb failed to sync
+            // the task panicked or was cancelled
+            .map_err(|err| LogStorageError::Backend(err.into()))?
+            // rocksdb failed to sync
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         debug!("Persisted");
         Ok(())
     }
@@ -157,11 +169,13 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     fn append(&mut self, entry: Entry<C>) -> Result<LogIndex, LogStorageError> {
         let index = self.len();
         // todo: for now json is fine but pick the better format later
-        let value =
-            serde_json::to_vec(&entry).map_err(|err| LogStorageError::serialization(index, err))?;
+        let value = serde_json::to_vec(&entry).map_err(|err| LogStorageError::EncodeEntry {
+            index,
+            cause: err.into(),
+        })?;
         self.db
             .put(key(index), value)
-            .map_err(LogStorageError::backend)?;
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.log_length = index + 1;
         Ok(index + 1)
     }
@@ -173,7 +187,9 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         }
         let mut batch = WriteBatch::default();
         batch.delete_range(key(len), key(old_len)); // end is exclusive
-        self.db.write(batch).map_err(LogStorageError::backend)?;
+        self.db
+            .write(batch)
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.log_length = len;
         Ok(())
     }
@@ -203,7 +219,10 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
             .map(|bytes| {
                 serde_json::from_slice::<EntryTerm>(&bytes)
                     .map(|entry| entry.term)
-                    .map_err(|err| LogStorageError::serialization(index, err))
+                    .map_err(|err| LogStorageError::DecodeEntry {
+                        index,
+                        cause: err.into(),
+                    })
             })
             .transpose()
     }
@@ -225,10 +244,11 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
     }
 
     fn set_persistent_state(&mut self, state: PersistentState) -> Result<(), LogStorageError> {
-        let value = serde_json::to_vec(&state).map_err(LogStorageError::state_serialization)?;
+        let value =
+            serde_json::to_vec(&state).map_err(|err| LogStorageError::EncodeState(err.into()))?;
         self.db
             .put_cf(meta_cf(&self.db), PERSISTENT_STATE_KEY, value)
-            .map_err(LogStorageError::backend)?;
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.persistent_state = state;
         Ok(())
     }
@@ -369,21 +389,21 @@ mod tests {
         assert!(
             matches!(
                 storage.term(1),
-                Err(LogStorageError::Serialization { index: 1, .. })
+                Err(LogStorageError::DecodeEntry { index: 1, .. })
             ),
             "term(1) should fail"
         );
         assert!(
             matches!(
                 storage.entry(1),
-                Err(LogStorageError::Serialization { index: 1, .. })
+                Err(LogStorageError::DecodeEntry { index: 1, .. })
             ),
             "entry(1) should fail"
         );
         assert!(
             matches!(
                 storage.entries(0),
-                Err(LogStorageError::Serialization { index: 1, .. })
+                Err(LogStorageError::DecodeEntry { index: 1, .. })
             ),
             "entries(0) should fail at index 1"
         );
@@ -501,7 +521,7 @@ mod tests {
         let result = open(&dir);
 
         assert!(
-            matches!(result, Err(LogStorageError::StateSerialization(_))),
+            matches!(result, Err(LogStorageError::DecodeState(_))),
             "open should fail on a broken persistent state"
         );
         Ok(())

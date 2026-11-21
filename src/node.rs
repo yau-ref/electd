@@ -8,27 +8,25 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
-use crate::raft::Raft;
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
+use crate::raft::{Raft, RaftError};
 use crate::types::{Command, Event};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
     #[error("{0}")]
     LogStorage(LogStorageError),
+    #[error("{0}")]
+    Raft(RaftError),
     #[error("transport failed: {0}")]
     Transport(io::Error),
+    #[error("state machine output failed: {0}")]
+    StateMachine(io::Error),
 }
 
 impl From<LogStorageError> for NodeError {
     fn from(err: LogStorageError) -> Self {
         NodeError::LogStorage(err)
-    }
-}
-
-impl From<io::Error> for NodeError {
-    fn from(err: io::Error) -> Self {
-        NodeError::Transport(err)
     }
 }
 
@@ -111,10 +109,10 @@ impl<C: Command> Node<C> {
         );
         info!("node stopped");
         // todo: would be better to log all errors instead of just failing on the fist one
-        raft?;
-        recv_loop?;
-        send_loop?;
-        stm_output?;
+        raft.map_err(NodeError::Raft)?;
+        recv_loop.map_err(NodeError::Transport)?;
+        send_loop.map_err(NodeError::Transport)?;
+        stm_output.map_err(NodeError::StateMachine)?;
         Ok(())
     }
 }

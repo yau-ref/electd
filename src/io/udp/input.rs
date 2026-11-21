@@ -1,6 +1,7 @@
 use crate::io::event_stream;
 use crate::types::{Command, RaftMsg};
 use log::warn;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
@@ -28,7 +29,22 @@ async fn route_node_events<C: Command>(
     // a Vec, so the 64 KB buffer is not part of this future's state
     let mut buf = vec![0u8; MAX_DATAGRAM_SIZE];
     loop {
-        let (len, from) = socket.recv_from(&mut buf).await?;
+        let (len, from) = match socket.recv_from(&mut buf).await {
+            Ok(res) => res,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    // udp receive can report network errors (icmp)
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::Interrupted
+                ) =>
+            {
+                warn!("ignoring receive error: {}", err);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         let msg: RaftMsg<C> = match serde_json::from_slice(&buf[..len]) {
             Ok(msg) => msg,
             Err(err) => {

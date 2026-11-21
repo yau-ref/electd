@@ -1,5 +1,5 @@
 use crate::types::{LogIndex, NodeId, PersistentState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::time::Instant;
 
@@ -16,7 +16,7 @@ pub struct Leader {
 #[derive(Debug, PartialEq)]
 pub struct Candidate {
     pub term: Term,
-    pub votes_received: usize,
+    pub votes: HashSet<NodeId>,
     pub election_started: Instant,
 }
 

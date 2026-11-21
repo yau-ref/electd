@@ -56,11 +56,7 @@ impl Follower {
             let log_length = raft.log_storage.len();
             let log_term = raft.log_storage.prefix_term(log_length)?.unwrap_or(0);
             Ok((
-                NodeRaftState::Candidate(Candidate {
-                    term: new_term,
-                    votes_received: 1, // 1 to count self
-                    election_started: now,
-                }),
+                NodeRaftState::Candidate(Candidate::new(new_term, &raft.own_id, now)),
                 StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
                     term: new_term,
                     candidate_id: raft.own_id.clone(),
@@ -107,6 +103,7 @@ impl Follower {
         let response = NodeOutput::One((
             candidate_id,
             RaftMsg::VoteResponse {
+                sender: raft.own_id.clone(),
                 term: term,
                 granted: agreed,
             },
@@ -306,9 +303,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 1,
                 granted: true,
-            }))] if &**recipient == "node1"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         Ok(())
     }
@@ -338,9 +336,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 1,
                 granted: false,
-            }))] if &**recipient == "node1"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         Ok(())
     }
@@ -371,9 +370,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 1,
                 granted: false,
-            }))] if &**recipient == "node2"
+            }))] if &**recipient == "node2" && &**sender == "node0"
         ));
         Ok(())
     }
@@ -405,9 +405,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 3,
                 granted: false,
-            }))] if &**recipient == "node1"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         Ok(())
     }
@@ -440,9 +441,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 3,
                 granted: false,
-            }))] if &**recipient == "node1"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         Ok(())
     }
@@ -475,9 +477,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 3,
                 granted: true,
-            }))] if &**recipient == "node1"
+            }))] if &**recipient == "node1" && &**sender == "node0"
         ));
         Ok(())
     }

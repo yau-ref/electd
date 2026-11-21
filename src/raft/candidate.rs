@@ -1,6 +1,18 @@
+use std::collections::HashSet;
+
+use log::{debug, warn};
+
 use super::*;
 
 impl Candidate {
+    pub(super) fn new(term: Term, own_id: &NodeId, now: Instant) -> Self {
+        Candidate {
+            term,
+            votes: HashSet::from([own_id.clone()]),
+            election_started: now,
+        }
+    }
+
     pub(super) fn act<C: Command, S: LogStorage<C>>(
         self,
         raft: &mut Raft<C, S>,
@@ -33,9 +45,10 @@ impl Candidate {
 
         match event {
             Event::Msg(RaftMsg::VoteResponse {
+                sender,
                 term: vote_term,
                 granted,
-            }) if vote_term == self.term && granted => self.on_vote_granted(raft),
+            }) if vote_term == self.term && granted => self.on_vote_granted(raft, sender),
             _ => Ok((NodeRaftState::Candidate(self), StepOutput::default())),
         }
     }
@@ -59,12 +72,20 @@ impl Candidate {
     }
 
     fn on_vote_granted<C: Command, S: LogStorage<C>>(
-        self,
+        mut self,
         raft: &mut Raft<C, S>,
+        voter: NodeId,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        // todo: remember who sent votes to make sure
-        // that no duplicated votes could affect elections
-        let total_votes = self.votes_received + 1;
+        if !raft.peers.contains(&voter) {
+            warn!("Ignoring vote from unknown node {}", voter);
+            return Ok((NodeRaftState::Candidate(self), StepOutput::default()));
+        }
+        if !self.votes.insert(voter.clone()) {
+            debug!("Got duplicated vote from {}", voter);
+            return Ok((NodeRaftState::Candidate(self), StepOutput::default()));
+        }
+
+        let total_votes = self.votes.len();
         if total_votes > (raft.peers.len() + 1) / 2 {
             info!("Yaaay, I'm a leader now");
             self.on_elected(raft)
@@ -73,13 +94,7 @@ impl Candidate {
                 "Got {} votes, which is not enough, waiting for more",
                 total_votes
             );
-            Ok((
-                NodeRaftState::Candidate(Candidate {
-                    votes_received: total_votes,
-                    ..self
-                }),
-                StepOutput::default(),
-            ))
+            Ok((NodeRaftState::Candidate(self), StepOutput::default()))
         }
     }
 
@@ -102,23 +117,35 @@ impl Candidate {
 mod tests {
     use std::time::Instant;
 
+    use crate::kv::KvCommand;
     use crate::raft::NodeOutput;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::test_utils::{noop_entry, test_raft};
     use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
-    use crate::types::{AppendRequest, Event, RaftMsg};
+    use crate::types::{AppendRequest, Event, RaftMsg, Term};
+
+    fn expect_candidate(state: NodeRaftState) -> Candidate {
+        match state {
+            NodeRaftState::Candidate(candidate) => candidate,
+            other => panic!("expected a candidate, got {}", other),
+        }
+    }
+
+    fn granted_vote(voter: &str, term: Term) -> Event<KvCommand> {
+        Event::Msg(RaftMsg::VoteResponse {
+            sender: voter.into(),
+            term,
+            granted: true,
+        })
+    }
 
     #[test]
     fn on_elected_appends_noop() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
 
-        let (new_state, out) = Candidate {
-            term,
-            votes_received: 2,
-            election_started: Instant::now(),
-        }
-        .on_elected(&mut raft)?;
+        let candidate = Candidate::new(term, &raft.own_id, Instant::now());
+        let (new_state, out) = candidate.on_elected(&mut raft)?;
 
         assert_eq!(
             new_state,
@@ -136,19 +163,8 @@ mod tests {
         let term = 0;
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
-        let (new_state, _) = Candidate {
-            term,
-            votes_received: 1,
-            election_started: now,
-        }
-        .act(
-            &mut raft,
-            Event::Msg(RaftMsg::VoteResponse {
-                term,
-                granted: true,
-            }),
-            now,
-        )?;
+        let candidate = Candidate::new(term, &raft.own_id, now);
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
 
         assert_eq!(
             new_state,
@@ -165,14 +181,10 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
 
         let now = Instant::now();
-        let (new_state, _) = Candidate {
-            term,
-            votes_received: 1,
-            election_started: now,
-        }
-        .act(
+        let (new_state, _) = Candidate::new(term, &raft.own_id, now).act(
             &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
+                sender: "node1".into(),
                 term,
                 granted: false,
             }),
@@ -187,38 +199,20 @@ mod tests {
     async fn candidate_becomes_leader_only_after_majority_of_affirmative_votes()
     -> Result<(), LogStorageError> {
         let term = 0;
+        // 6 nodes: a majority is 4 votes
         let (mut raft, _, _) = test_raft(5);
         let now = Instant::now();
-        let election_started = now;
 
-        let (new_state, _) = Candidate {
-            term,
-            votes_received: 2,
-            election_started,
-        }
-        .act(
-            &mut raft,
-            Event::Msg(RaftMsg::VoteResponse {
-                term,
-                granted: true,
-            }),
-            now,
-        )?;
-        assert!(matches!(new_state, NodeRaftState::Candidate(_)));
+        let candidate = Candidate::new(term, &raft.own_id, now);
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let candidate = expect_candidate(new_state);
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node2", term), now)?;
 
-        let (new_state, _) = Candidate {
-            term,
-            votes_received: 3,
-            election_started,
-        }
-        .act(
-            &mut raft,
-            Event::Msg(RaftMsg::VoteResponse {
-                term,
-                granted: true,
-            }),
-            now,
-        )?;
+        // its own vote, node1 and node2: 3 votes are not enough
+        let candidate = expect_candidate(new_state);
+        assert_eq!(candidate.votes.len(), 3);
+
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node3", term), now)?;
         assert_eq!(
             new_state,
             NodeRaftState::Leader(Leader::new(term, &raft.peers))
@@ -233,12 +227,7 @@ mod tests {
         let now = Instant::now();
 
         // node1 won the election in this term and sends its no-op
-        let (new_state, out) = Candidate {
-            term,
-            votes_received: 1,
-            election_started: now,
-        }
-        .act(
+        let (new_state, out) = Candidate::new(term, &raft.own_id, now).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
@@ -284,14 +273,10 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Candidate {
-            term,
-            votes_received: 1,
-            election_started: now,
-        }
-        .act(
+        let (new_state, out) = Candidate::new(term, &raft.own_id, now).act(
             &mut raft,
             Event::Msg(RaftMsg::VoteResponse {
+                sender: "node1".into(),
                 term: term + 1,
                 granted: false,
             }),
@@ -303,6 +288,52 @@ mod tests {
             NodeRaftState::Follower(Follower::new(term + 1, now))
         );
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_counts_repeated_vote_once() -> Result<(), LogStorageError> {
+        let term = 1;
+        // 5 nodes: a majority is 3 votes
+        let (mut raft, _, _) = test_raft(4);
+        let now = Instant::now();
+
+        let candidate = Candidate::new(term, &raft.own_id, now);
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+
+        // the same vote again, as when UDP delivers a packet twice
+        let candidate = expect_candidate(new_state);
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let candidate = expect_candidate(new_state);
+        assert_eq!(candidate.votes.len(), 2);
+
+        // a vote from another node makes 3
+        let (new_state, _) = candidate.act(&mut raft, granted_vote("node2", term), now)?;
+        assert_eq!(
+            new_state,
+            NodeRaftState::Leader(Leader::new(term, &raft.peers))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_ignores_votes_from_unknown_nodes() -> Result<(), LogStorageError> {
+        let term = 1;
+        // 3 nodes: one more vote would be a majority
+        let (mut raft, _, _) = test_raft(2);
+        let now = Instant::now();
+
+        let mut candidate = Candidate::new(term, &raft.own_id, now);
+        // a node that is not in the config, and a packet that claims to be from this node
+        for voter in ["node9", "node0"] {
+            let (new_state, out) = candidate.act(&mut raft, granted_vote(voter, term), now)?;
+            assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
+            candidate = expect_candidate(new_state);
+        }
+
+        // only its own vote is counted
+        assert_eq!(candidate.votes.len(), 1);
+        assert_eq!(raft.log_storage.len(), 0);
         Ok(())
     }
 }

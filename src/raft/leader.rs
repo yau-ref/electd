@@ -1,4 +1,4 @@
-use log::debug;
+use log::{debug, warn};
 
 use super::*;
 
@@ -40,7 +40,11 @@ impl Leader {
                     );
                     return Ok((NodeRaftState::Leader(self), StepOutput::default()));
                 }
-                self.sent_length.insert(sender, log_length);
+                let Some(sent_length) = self.sent_length.get_mut(&sender) else {
+                    warn!("Ignoring AppendResponse from unknown node {}", sender);
+                    return Ok((NodeRaftState::Leader(self), StepOutput::default()));
+                };
+                *sent_length = log_length;
                 let committed = self.commit_log(raft)?;
                 Ok((
                     NodeRaftState::Leader(self),
@@ -373,6 +377,45 @@ mod tests {
     }
 
     #[test]
+    fn leader_ignores_append_response_from_unknown_node() -> Result<(), LogStorageError> {
+        let term = 1;
+        // 3 nodes: the leader needs one real peer to commit
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term))?;
+        raft.log_storage.append(set_entry(term, "a", "1"))?;
+
+        // a node that is not in the config, and a packet that claims to be from this node.
+        // Before the fix, they got their own entries: with the leader that is 3 of 5
+        let mut leader = Leader::new(term, &raft.peers);
+        for sender in ["node9", "node0"] {
+            let (new_state, out) = leader.act(
+                &mut raft,
+                Event::Msg(RaftMsg::AppendResponse {
+                    sender: sender.into(),
+                    term,
+                    accepted: true,
+                    log_length: 2,
+                }),
+                Instant::now(),
+            )?;
+            assert!(
+                out.committed.is_empty(),
+                "unexpected committed: {:?}",
+                out.committed
+            );
+            leader = expect_leader(new_state);
+        }
+
+        assert_eq!(raft.log_storage.committed(), 0);
+        // only the peers from the config are tracked
+        assert_eq!(
+            leader.sent_length,
+            Leader::new(term, &raft.peers).sent_length
+        );
+        Ok(())
+    }
+
+    #[test]
     fn leader_outputs_committed_commands_on_majority() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
@@ -551,9 +594,10 @@ mod tests {
             matches!(
                 out.msgs.as_slice(),
                 [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                    sender,
                     term: 2,
                     granted: true,
-                }))] if &**recipient == "node1"
+                }))] if &**recipient == "node1" && &**sender == "node0"
             ),
             "unexpected msgs: {:?}",
             out.msgs

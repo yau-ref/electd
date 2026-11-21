@@ -24,6 +24,22 @@ const ELECTION_TIMEOUT_MIN_MILLIS: usize = 5000; // 150ms in the paper
 const ELECTION_TIMEOUT_MAX_MILLIS: usize = 6000; // 300ms in the paper
 const HEARTBEAT_MILLIS: u64 = 3000; // supposed to be /10 of election timeout
 
+#[derive(Debug, thiserror::Error)]
+pub enum RaftError {
+    #[error("{0}")]
+    LogStorage(LogStorageError),
+    #[error("node output channel is closed")]
+    NodeOutputClosed,
+    #[error("state machine output channel is closed")]
+    StateMachineOutputClosed,
+}
+
+impl From<LogStorageError> for RaftError {
+    fn from(err: LogStorageError) -> Self {
+        RaftError::LogStorage(err)
+    }
+}
+
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
     // todo: might need mutex here
@@ -122,7 +138,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), LogStorageError> {
+    pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), RaftError> {
         let mut state = self.initial_state(Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
@@ -138,13 +154,13 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             }
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
-            Self::send_output(&self.node_output, &self.stm_output, output).await;
+            Self::send_output(&self.node_output, &self.stm_output, output).await?;
             state = new_state
         }
 
         info!("raft stopped in state {}", state);
         // each event is already persisted above, this one also reports the error
-        self.log_storage.persist().await
+        Ok(self.log_storage.persist().await?)
     }
 
     fn initial_state(&self, now: Instant) -> NodeRaftState {
@@ -188,16 +204,22 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         node_output: &mpsc::Sender<NodeOutput<C>>,
         stm_output: &mpsc::Sender<Vec<C>>,
         output: StepOutput<C>,
-    ) {
+    ) -> Result<(), RaftError> {
+        // send fails only when the receiver is gone, the channel never reopens - no rety
         let StepOutput { msgs, committed } = output;
         if !committed.is_empty() {
-            // todo: handle err
-            let _ = stm_output.send(committed).await;
+            stm_output
+                .send(committed)
+                .await
+                .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
         for msg in msgs {
-            // todo: handle err
-            let _ = node_output.send(msg).await;
+            node_output
+                .send(msg)
+                .await
+                .map_err(|_| RaftError::NodeOutputClosed)?;
         }
+        Ok(())
     }
 }
 
@@ -209,7 +231,7 @@ mod tests {
     use tokio::time::Duration;
     use tokio_util::sync::CancellationToken;
 
-    use super::{NodeOutput, Raft};
+    use super::{NodeOutput, Raft, RaftError};
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
@@ -307,12 +329,57 @@ mod tests {
 
         // persist fails only at term 1, so this error also shows that the vote step ran
         assert!(
-            matches!(result, Err(LogStorageError::Backend(_))),
+            matches!(
+                result,
+                Err(RaftError::LogStorage(LogStorageError::Backend(_)))
+            ),
             "unexpected result: {:?}",
             result
         );
         // run() has returned and dropped its sender: the stream ends without any message
         assert!(node_output.next().await.is_none(), "a message was sent");
+    }
+
+    #[tokio::test]
+    async fn run_stops_when_output_channel_is_closed() {
+        // senders are kept alive, so the event stream does not end by itself
+        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
+        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        // the receiver is dropped right away, like a send loop that has stopped
+        let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
+        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
+        let raft = Raft::new_simple(
+            "node0".into(),
+            vec!["node1".into()],
+            app_msgs.boxed(),
+            node_msgs.boxed(),
+            node_output_sender,
+            stm_output_sender,
+            MemLogStorage::new(),
+        );
+
+        // a follower answers a vote request, so this step has a message to send
+        node_sender
+            .send(Event::Msg(RaftMsg::VoteRequest {
+                candidate_id: "node1".into(),
+                term: 1,
+                log_length: 0,
+                log_term: 0,
+            }))
+            .await
+            .unwrap();
+
+        // nothing cancels run(): before the fix it ignored the failed send and never returned
+        let run = raft.run(CancellationToken::new());
+        let result = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("raft did not stop after its output channel closed");
+
+        assert!(
+            matches!(result, Err(RaftError::NodeOutputClosed)),
+            "unexpected result: {:?}",
+            result
+        );
     }
 
     #[test]

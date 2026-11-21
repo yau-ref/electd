@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
-use crate::raft::Raft;
+use crate::raft::{Raft, RaftError};
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use crate::types::{Command, Event};
 
@@ -16,6 +16,8 @@ use crate::types::{Command, Event};
 pub enum NodeError {
     #[error("{0}")]
     LogStorage(LogStorageError),
+    #[error("{0}")]
+    Raft(RaftError),
     #[error("transport failed: {0}")]
     Transport(io::Error),
     #[error("state machine output failed: {0}")]
@@ -107,7 +109,7 @@ impl<C: Command> Node<C> {
         );
         info!("node stopped");
         // todo: would be better to log all errors instead of just failing on the fist one
-        raft?;
+        raft.map_err(NodeError::Raft)?;
         recv_loop.map_err(NodeError::Transport)?;
         send_loop.map_err(NodeError::Transport)?;
         stm_output.map_err(NodeError::StateMachine)?;

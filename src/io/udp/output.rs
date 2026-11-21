@@ -97,6 +97,7 @@ mod tests {
             log_term: 0,
         };
         let small = RaftMsg::VoteResponse {
+            sender: "node0".into(),
             term: 1,
             granted: true,
         };
@@ -121,7 +122,8 @@ mod tests {
                 received,
                 RaftMsg::VoteResponse {
                     term: 1,
-                    granted: true
+                    granted: true,
+                    ..
                 }
             ),
             "unexpected msg: {:?}",

@@ -30,6 +30,7 @@ pub enum RaftMsg<C> {
         log_term: Term,
     },
     VoteResponse {
+        sender: NodeId,
         term: Term,
         granted: bool,
     },
@@ -91,8 +92,16 @@ impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RaftMsg::VoteRequest { term, .. } => write!(f, "VoteReques term={}", term),
-            RaftMsg::VoteResponse { term, granted } => {
-                write!(f, "VoteResponse term={} granted={}", term, granted)
+            RaftMsg::VoteResponse {
+                sender,
+                term,
+                granted,
+            } => {
+                write!(
+                    f,
+                    "VoteResponse sender={} term={} granted={}",
+                    sender, term, granted
+                )
             }
             RaftMsg::AppendRequest(req) => write!(f, "AppendRequest term={} ", req.term),
             RaftMsg::AppendResponse {

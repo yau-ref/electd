@@ -551,9 +551,10 @@ mod tests {
             matches!(
                 out.msgs.as_slice(),
                 [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                    sender,
                     term: 2,
                     granted: true,
-                }))] if &**recipient == "node1"
+                }))] if &**recipient == "node1" && &**sender == "node0"
             ),
             "unexpected msgs: {:?}",
             out.msgs

@@ -407,9 +407,10 @@ mod tests {
         assert!(matches!(
             out.msgs.as_slice(),
             [NodeOutput::One((recipient, RaftMsg::VoteResponse {
+                sender,
                 term: 5,
                 granted: false,
-            }))] if &**recipient == "node2"
+            }))] if &**recipient == "node2" && &**sender == "node0"
         ));
         Ok(())
     }

@@ -89,6 +89,7 @@ mod tests {
 
         peer.send_to(b"not a msg", addr).await?;
         let msg = RaftMsg::<KvCommand>::VoteResponse {
+            sender: "node0".into(),
             term: 1,
             granted: true,
         };
@@ -104,7 +105,8 @@ mod tests {
                 received,
                 Some(RaftMsg::VoteResponse {
                     term: 1,
-                    granted: true
+                    granted: true,
+                    ..
                 })
             ),
             "unexpected msg: {:?}",

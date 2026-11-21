@@ -18,17 +18,13 @@ pub enum NodeError {
     LogStorage(LogStorageError),
     #[error("transport failed: {0}")]
     Transport(io::Error),
+    #[error("state machine output failed: {0}")]
+    StateMachine(io::Error),
 }
 
 impl From<LogStorageError> for NodeError {
     fn from(err: LogStorageError) -> Self {
         NodeError::LogStorage(err)
-    }
-}
-
-impl From<io::Error> for NodeError {
-    fn from(err: io::Error) -> Self {
-        NodeError::Transport(err)
     }
 }
 
@@ -112,9 +108,9 @@ impl<C: Command> Node<C> {
         info!("node stopped");
         // todo: would be better to log all errors instead of just failing on the fist one
         raft?;
-        recv_loop?;
-        send_loop?;
-        stm_output?;
+        recv_loop.map_err(NodeError::Transport)?;
+        send_loop.map_err(NodeError::Transport)?;
+        stm_output.map_err(NodeError::StateMachine)?;
         Ok(())
     }
 }

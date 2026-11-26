@@ -106,6 +106,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let commands = commands.map(Event::Command);
         let inbox = inbox.map(Event::Msg);
         let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
+        // todo: move it from here, make it a param
         let election_timeout =
             rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
         Raft {

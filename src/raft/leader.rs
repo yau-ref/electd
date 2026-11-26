@@ -311,13 +311,14 @@ mod tests {
     }
 
     #[test]
-    fn leader_ignores_rejected_append_response() -> Result<(), LogStorageError> {
+    fn leader_does_not_count_rejected_append_response() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(noop_entry(term))?;
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
-        // node1 rejects: its log_length says nothing about matching entries
+        // node1 rejects: its log_length says nothing about matching entries,
+        // so it must not count towards a commit
         let (new_state, out) = Leader::new(term, &raft.peers).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
@@ -355,6 +356,108 @@ mod tests {
 
         let leader = expect_leader(new_state);
         assert_eq!(leader.sent_length.get("node1"), Some(&0));
+        Ok(())
+    }
+
+    #[test]
+    fn leader_resends_whole_log_to_follower_that_lost_its_log() -> Result<(), LogStorageError> {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term))?;
+        raft.log_storage.append(set_entry(term, "a", "1"))?;
+
+        // node1 has both entries
+        let (new_state, _) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: true,
+                log_length: 2,
+            }),
+            Instant::now(),
+        )?;
+
+        // node1 restarts with an empty log and rejects the next request
+        let (new_state, out) = expect_leader(new_state).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: false,
+                log_length: 0,
+            }),
+            Instant::now(),
+        )?;
+
+        // the leader jumps back to node1's log_length, not just one entry back
+        let leader = expect_leader(new_state);
+        assert_eq!(leader.sent_length.get("node1"), Some(&0));
+        assert!(out.committed.is_empty());
+        // and resends the whole log to node1 only
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendRequest(AppendRequest {
+                    log_prefix_len: 0,
+                    log_entries,
+                    ..
+                })))] if &**recipient == "node1" && log_entries.len() == 2
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn leader_steps_back_one_entry_on_rejected_append_response() -> Result<(), LogStorageError> {
+        let term = 2;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(noop_entry(term))?;
+        raft.log_storage.append(set_entry(term, "a", "1"))?;
+
+        // node1 accepted 2 entries
+        let (new_state, _) = Leader::new(term, &raft.peers).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: true,
+                log_length: 2,
+            }),
+            Instant::now(),
+        )?;
+
+        // node1 has a long log, but the entries do not match at the prefix
+        let (new_state, out) = expect_leader(new_state).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: false,
+                log_length: 5,
+            }),
+            Instant::now(),
+        )?;
+
+        // log_length is bigger, so the leader goes back by one entry
+        let leader = expect_leader(new_state);
+        assert_eq!(leader.sent_length.get("node1"), Some(&1));
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendRequest(AppendRequest {
+                    log_prefix_len: 1,
+                    log_prefix_term: 1,
+                    log_entries,
+                    ..
+                })))] if &**recipient == "node1" && log_entries.len() == 2
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
         Ok(())
     }
 

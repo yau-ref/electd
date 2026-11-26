@@ -22,7 +22,7 @@ pub struct RocksDbLogStorage<C> {
     log_length: LogIndex,
     committed_length: LogIndex,
     persistent_state: PersistentState,
-
+    dirty: bool,
     _command: PhantomData<C>, // to make compiler happy
 }
 
@@ -62,6 +62,7 @@ impl<C: Command> RocksDbLogStorage<C> {
             log_length,
             committed_length: 0,
             persistent_state,
+            dirty: false,
             _command: PhantomData,
         })
     }
@@ -177,6 +178,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
             .put(key(index), value)
             .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.log_length = index + 1;
+        self.dirty = true;
         Ok(index + 1)
     }
 
@@ -191,6 +193,7 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
             .write(batch)
             .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.log_length = len;
+        self.dirty = true;
         Ok(())
     }
 
@@ -250,11 +253,22 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
             .put_cf(meta_cf(&self.db), PERSISTENT_STATE_KEY, value)
             .map_err(|err| LogStorageError::Backend(err.into()))?;
         self.persistent_state = state;
+        self.dirty = true;
         Ok(())
     }
 
     fn persist(&mut self) -> PersistFuture<'_> {
-        Box::pin(Self::sync_wal(Arc::clone(&self.db)))
+        // nothing was written after the last sync, so there is nothing to sync
+        if !self.dirty {
+            return Box::pin(std::future::ready(Ok(())));
+        }
+        let db = Arc::clone(&self.db);
+        let dirty = &mut self.dirty;
+        Box::pin(async move {
+            Self::sync_wal(db).await?;
+            *dirty = false;
+            Ok(())
+        })
     }
 }
 

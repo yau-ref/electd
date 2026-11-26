@@ -162,10 +162,7 @@ impl Follower {
             raft.log_storage
                 .commit(commit_to)?
                 .into_iter()
-                .filter_map(|entry| match entry.payload {
-                    Payload::Command(cmd) => Some(cmd),
-                    Payload::Noop => None,
-                })
+                .filter_map(|entry| entry.payload.into_command())
                 .collect()
         } else {
             info!("Rejecting append!");

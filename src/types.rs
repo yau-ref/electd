@@ -88,6 +88,15 @@ pub enum Payload<C> {
     Command(C),
 }
 
+impl<C> Payload<C> {
+    pub fn into_command(self) -> Option<C> {
+        match self {
+            Payload::Command(cmd) => Some(cmd),
+            Payload::Noop => None,
+        }
+    }
+}
+
 impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

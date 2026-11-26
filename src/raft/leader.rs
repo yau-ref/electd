@@ -146,10 +146,7 @@ impl Leader {
                 .log_storage
                 .commit(majority_len)?
                 .into_iter()
-                .filter_map(|entry| match entry.payload {
-                    Payload::Command(cmd) => Some(cmd),
-                    Payload::Noop => None,
-                })
+                .filter_map(|entry| entry.payload.into_command())
                 .collect();
             Ok(committed)
         } else {

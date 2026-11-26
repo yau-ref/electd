@@ -7,7 +7,7 @@ mod state;
 mod test_utils;
 mod types;
 
-pub use types::{AppendRequest, Command, Entry, Event, LogIndex, NodeId, Payload, RaftMsg, Term};
+pub use types::{AppendRequest, Command, Entry, LogIndex, NodeId, Payload, RaftMsg, Term};
 
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
@@ -18,7 +18,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_util::sync::CancellationToken;
-use types::PersistentState;
+use types::{Event, PersistentState};
 
 // todo: make this configurable
 // election timeout is a random value between 150ms and 300ms
@@ -91,19 +91,21 @@ impl<C> StepOutput<C> {
     }
 }
 
-pub type EventStream<C> = BoxStream<'static, Event<C>>;
+type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(
         own_id: NodeId,
         peers: Vec<NodeId>,
-        app_msgs: EventStream<C>,
-        node_msgs: EventStream<C>,
+        commands: BoxStream<'static, C>,
+        inbox: BoxStream<'static, RaftMsg<C>>,
         node_output: mpsc::Sender<NodeOutput<C>>,
         stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
-        let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
+        let commands = commands.map(Event::Command);
+        let inbox = inbox.map(Event::Msg);
+        let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
         let election_timeout =
             rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
         Raft {
@@ -275,15 +277,15 @@ mod tests {
     #[tokio::test]
     async fn run_stops_without_sending_when_persist_fails() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
-        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
         let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
+            commands.boxed(),
+            inbox.boxed(),
             node_output_sender,
             stm_output_sender,
             FailingPersistStorage(MemLogStorage::new()),
@@ -292,13 +294,13 @@ mod tests {
         // a follower answers a vote request, so this step has a message to send.
         // run() also sees a tick at the start, and select! picks the order at random.
         // The tick keeps term 0, so its persist succeeds: only the vote step can fail.
-        node_sender
-            .send(Event::Msg(RaftMsg::VoteRequest {
+        inbox_sender
+            .send(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
                 term: 1,
                 log_length: 0,
                 log_term: 0,
-            }))
+            })
             .await
             .unwrap();
 
@@ -323,29 +325,29 @@ mod tests {
     #[tokio::test]
     async fn run_stops_when_output_channel_is_closed() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
-        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
         let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
+            commands.boxed(),
+            inbox.boxed(),
             node_output_sender,
             stm_output_sender,
             MemLogStorage::new(),
         );
 
         // a follower answers a vote request, so this step has a message to send
-        node_sender
-            .send(Event::Msg(RaftMsg::VoteRequest {
+        inbox_sender
+            .send(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
                 term: 1,
                 log_length: 0,
                 log_term: 0,
-            }))
+            })
             .await
             .unwrap();
 

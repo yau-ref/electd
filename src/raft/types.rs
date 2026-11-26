@@ -14,7 +14,7 @@ pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static
 impl<T> Command for T where T: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
 
 #[derive(Debug)]
-pub enum Event<C> {
+pub(super) enum Event<C> {
     Tick,
     Msg(RaftMsg<C>),
     // Command from a client to append to the log

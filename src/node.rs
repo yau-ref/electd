@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
-use crate::raft::{Command, Event, NodeId, Raft, RaftError};
+use crate::raft::{Command, NodeId, Raft, RaftError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -35,7 +35,7 @@ pub struct Node<C: Command> {
     send_loop: TransportTask,
     stm_output: TransportTask,
     // todo: expose it so node user can do something with this output
-    commands: mpsc::Sender<Event<C>>,
+    commands: mpsc::Sender<C>,
     shutdown: CancellationToken,
 }
 
@@ -54,7 +54,7 @@ impl<C: Command> Node<C> {
 
         info!("list of nodes: {:?}", cfg.nodes);
         let shutdown = CancellationToken::new();
-        let (commands, app_msgs) = event_stream::<Event<C>>();
+        let (commands, app_msgs) = event_stream::<C>();
 
         let Transport {
             inbox,
@@ -73,7 +73,7 @@ impl<C: Command> Node<C> {
             own_id,
             peers,
             app_msgs.boxed(),
-            inbox.map(Event::Msg).boxed(),
+            inbox,
             outbox,
             stm_sender,
             storage,
@@ -94,7 +94,7 @@ impl<C: Command> Node<C> {
         self.shutdown.clone()
     }
 
-    pub fn commands(&self) -> mpsc::Sender<Event<C>> {
+    pub fn commands(&self) -> mpsc::Sender<C> {
         self.commands.clone()
     }
 

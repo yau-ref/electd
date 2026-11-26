@@ -4,7 +4,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::{
     io::event_stream,
     kv::KvCommand,
-    raft::{Entry, Event, NodeId, NodeOutput, Payload, Raft, Term, log_storage::MemLogStorage},
+    raft::{Entry, NodeId, NodeOutput, Payload, Raft, RaftMsg, Term, log_storage::MemLogStorage},
 };
 
 pub(super) fn test_raft(
@@ -14,8 +14,8 @@ pub(super) fn test_raft(
     ReceiverStream<NodeOutput<KvCommand>>,
     ReceiverStream<Vec<KvCommand>>,
 ) {
-    let (_, app_msgs) = event_stream::<Event<KvCommand>>();
-    let (_, node_msgs) = event_stream::<Event<KvCommand>>();
+    let (_, commands) = event_stream::<KvCommand>();
+    let (_, inbox) = event_stream::<RaftMsg<KvCommand>>();
     let (node_output_sender, node_output) = event_stream::<NodeOutput<KvCommand>>();
     let (stm_output_sender, stm_output) = event_stream::<Vec<KvCommand>>();
 
@@ -26,8 +26,8 @@ pub(super) fn test_raft(
     let raft = Raft::new(
         "node0".into(),
         peers,
-        app_msgs.boxed(),
-        node_msgs.boxed(),
+        commands.boxed(),
+        inbox.boxed(),
         node_output_sender,
         stm_output_sender,
         MemLogStorage::new(),

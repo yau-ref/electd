@@ -86,7 +86,7 @@ impl Candidate {
         }
 
         let total_votes = self.votes.len();
-        if total_votes > (raft.peers.len() + 1) / 2 {
+        if total_votes > raft.peers.len().div_ceil(2) {
             info!("Yaaay, I'm a leader now");
             self.on_elected(raft)
         } else {

@@ -104,7 +104,7 @@ impl Follower {
             candidate_id,
             RaftMsg::VoteResponse {
                 sender: raft.own_id.clone(),
-                term: term,
+                term,
                 granted: agreed,
             },
         ));
@@ -116,7 +116,6 @@ impl Follower {
                 last_heartbeat,
                 voted_for,
                 leader_id,
-                ..self
             }),
             StepOutput::msgs(vec![response]),
         ))
@@ -139,7 +138,7 @@ impl Follower {
 
         let mut state = self;
         if sender_term > state.term {
-            info!("Got new leader = {:?}, term = {}", &sender, sender_term);
+            info!("Got new leader = {:?}, term = {}", sender, sender_term);
             state.term = sender_term;
             state.voted_for = None;
         }

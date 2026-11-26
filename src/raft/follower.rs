@@ -779,7 +779,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        assert_eq!(raft.log_storage.len(), 0);
+        assert!(raft.log_storage.is_empty());
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };

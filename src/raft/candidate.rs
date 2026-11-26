@@ -1,8 +1,21 @@
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
-use log::{debug, warn};
+use log::{debug, info, warn};
 
-use super::*;
+use super::follower::Follower;
+use super::leader::Leader;
+use super::log_storage::{LogStorage, LogStorageError};
+use super::state::NodeRaftState;
+use super::{Raft, StepOutput};
+use crate::types::{Command, Entry, Event, NodeId, Payload, RaftMsg, Term};
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Candidate {
+    pub(super) term: Term,
+    pub(super) votes: HashSet<NodeId>,
+    pub(super) election_started: Instant,
+}
 
 impl Candidate {
     pub(super) fn new(term: Term, own_id: &NodeId, now: Instant) -> Self {
@@ -117,11 +130,14 @@ impl Candidate {
 mod tests {
     use std::time::Instant;
 
+    use super::Candidate;
     use crate::kv::KvCommand;
     use crate::raft::NodeOutput;
+    use crate::raft::follower::Follower;
+    use crate::raft::leader::Leader;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
+    use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, test_raft};
-    use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
     use crate::types::{AppendRequest, Event, RaftMsg, Term};
 
     fn expect_candidate(state: NodeRaftState) -> Candidate {

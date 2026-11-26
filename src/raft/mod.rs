@@ -2,15 +2,17 @@ mod candidate;
 mod follower;
 mod leader;
 pub mod log_storage;
+mod state;
 #[cfg(test)]
 mod test_utils;
 
-use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
 use crate::types::*;
+use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
 use rand;
+use state::NodeRaftState;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};

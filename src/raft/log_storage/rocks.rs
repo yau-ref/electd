@@ -111,10 +111,9 @@ impl<C: Command> RocksDbLogStorage<C> {
             .get_pinned(key(index))
             .map_err(|err| LogStorageError::Backend(err.into()))?;
 
-        match bytes {
-            Some(bytes) => Ok(Some(bytes)),
-            None => Err(LogStorageError::MissingEntry { index }),
-        }
+        bytes
+            .ok_or(LogStorageError::MissingEntry { index })
+            .map(Some)
     }
 
     fn entries_range(

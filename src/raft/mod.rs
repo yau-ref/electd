@@ -95,18 +95,14 @@ pub type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(
-        cfg: &crate::conf::ElectdConfig,
+        own_id: NodeId,
+        peers: Vec<NodeId>,
         app_msgs: EventStream<C>,
         node_msgs: EventStream<C>,
         node_output: mpsc::Sender<NodeOutput<C>>,
         stm_output: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
-        let own_id = NodeId::from(cfg.id.as_str());
-        let peers: Vec<NodeId> = cfg
-            .peers()
-            .map(|(node_id, _)| NodeId::from(node_id.as_str()))
-            .collect();
         let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
         let election_timeout =
             rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
@@ -118,27 +114,6 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             events,
             node_output,
             stm_output,
-        }
-    }
-
-    // todo: this is for tests only
-    pub fn new_simple(
-        node_id: NodeId,
-        peers: Vec<NodeId>,
-        app_msgs: EventStream<C>,
-        node_msgs: EventStream<C>,
-        node_output: mpsc::Sender<NodeOutput<C>>,
-        stm_output: mpsc::Sender<Vec<C>>,
-        log_storage: S,
-    ) -> Self {
-        Raft {
-            peers,
-            node_output,
-            stm_output,
-            log_storage,
-            own_id: node_id,
-            election_timeout: 1000,
-            events: futures::stream::select(app_msgs, node_msgs).boxed(),
         }
     }
 
@@ -209,7 +184,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         stm_output: &mpsc::Sender<Vec<C>>,
         output: StepOutput<C>,
     ) -> Result<(), RaftError> {
-        // send fails only when the receiver is gone, the channel never reopens - no rety
+        // send fails only when the receiver is gone, the channel never reopens - no retry
         let StepOutput { msgs, committed } = output;
         if !committed.is_empty() {
             stm_output
@@ -304,7 +279,7 @@ mod tests {
         let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
         let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
-        let raft = Raft::new_simple(
+        let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
             app_msgs.boxed(),
@@ -353,7 +328,7 @@ mod tests {
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
         let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
-        let raft = Raft::new_simple(
+        let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
             app_msgs.boxed(),

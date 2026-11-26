@@ -23,7 +23,7 @@ pub(super) fn test_raft(
         .map(|index| format!("node{}", index).into())
         .collect();
 
-    let raft = Raft::new_simple(
+    let raft = Raft::new(
         "node0".into(),
         peers,
         app_msgs.boxed(),

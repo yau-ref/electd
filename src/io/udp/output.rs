@@ -1,7 +1,6 @@
 use super::Peer;
 use crate::io::event_stream;
-use crate::raft::NodeOutput;
-use crate::types::Command;
+use crate::raft::{Command, NodeOutput};
 use futures::StreamExt;
 use log::{debug, error, warn};
 use std::net::SocketAddr;
@@ -75,8 +74,7 @@ mod tests {
     use super::node_udp_output;
     use crate::io::udp::Peer;
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
-    use crate::types::RaftMsg;
+    use crate::raft::{NodeOutput, RaftMsg};
 
     #[tokio::test]
     async fn failed_send_is_skipped() -> std::io::Result<()> {

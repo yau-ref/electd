@@ -9,8 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
-use crate::raft::{Raft, RaftError};
-use crate::types::{Command, Event};
+use crate::raft::{Command, Event, Raft, RaftError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -133,8 +132,7 @@ mod tests {
     use crate::conf::{ElectdConfig, LogStorageKind};
     use crate::io::{Transport, event_stream};
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
-    use crate::types::RaftMsg;
+    use crate::raft::{NodeOutput, RaftMsg};
 
     fn single_node_config() -> ElectdConfig {
         ElectdConfig {

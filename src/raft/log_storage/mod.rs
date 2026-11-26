@@ -6,7 +6,7 @@ pub use rocks::RocksDbLogStorage;
 
 use std::pin::Pin;
 
-use crate::types::{Entry, LogIndex, PersistentState, Term};
+use crate::raft::{Entry, LogIndex, PersistentState, Term};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 

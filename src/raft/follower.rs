@@ -5,8 +5,9 @@ use log::info;
 use super::candidate::Candidate;
 use super::log_storage::{LogStorage, LogStorageError};
 use super::state::NodeRaftState;
-use super::{NodeOutput, Raft, StepOutput};
-use crate::types::{AppendRequest, Command, Entry, Event, NodeId, RaftMsg, Term};
+use super::{
+    AppendRequest, Command, Entry, Event, NodeId, NodeOutput, Raft, RaftMsg, StepOutput, Term,
+};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Follower {
@@ -242,12 +243,11 @@ mod tests {
 
     use super::Follower;
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
     use crate::raft::candidate::Candidate;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::types::{AppendRequest, Event, RaftMsg};
+    use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() -> Result<(), LogStorageError> {

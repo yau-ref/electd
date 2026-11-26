@@ -6,7 +6,7 @@ pub use output::node_udp_output;
 
 use super::Transport;
 use crate::conf;
-use crate::types::{Command, NodeId};
+use crate::raft::{Command, NodeId};
 use futures::{FutureExt, StreamExt};
 use log::info;
 use std::net::SocketAddr;

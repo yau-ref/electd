@@ -10,7 +10,7 @@ use rocksdb::{
 use serde::Deserialize;
 
 use super::{LogStorage, LogStorageError, PersistFuture};
-use crate::types::{Command, Entry, LogIndex, PersistentState, Term};
+use crate::raft::{Command, Entry, LogIndex, PersistentState, Term};
 
 const LOG_CF: &str = DEFAULT_COLUMN_FAMILY_NAME; // for log
 const META_CF: &str = "meta"; // for extra info
@@ -284,7 +284,7 @@ mod tests {
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, RocksDbLogStorage};
     use crate::raft::test_utils::set_entry;
-    use crate::types::{Entry, PersistentState};
+    use crate::raft::{Entry, PersistentState};
 
     /// `count` entries, entry `i` has term `i`.
     fn test_entries(count: u32) -> Vec<Entry<KvCommand>> {

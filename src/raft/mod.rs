@@ -5,18 +5,20 @@ pub mod log_storage;
 mod state;
 #[cfg(test)]
 mod test_utils;
+mod types;
 
-use crate::types::*;
+pub use types::{AppendRequest, Command, Entry, Event, LogIndex, NodeId, Payload, RaftMsg, Term};
+
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
-use rand;
 use state::NodeRaftState;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_util::sync::CancellationToken;
+use types::PersistentState;
 
 // todo: make this configurable
 // election timeout is a random value between 150ms and 300ms
@@ -59,13 +61,13 @@ pub enum NodeOutput<C> {
     One((NodeId, RaftMsg<C>)),
 }
 
-/// What a single step of the state machine produced.
+/// What a single step of Raft produced.
 #[derive(Debug)]
-pub struct StepOutput<C> {
+struct StepOutput<C> {
     // messages for other nodes
-    pub msgs: Vec<NodeOutput<C>>,
+    msgs: Vec<NodeOutput<C>>,
     // commands that just became committed, in log order
-    pub committed: Vec<C>,
+    committed: Vec<C>,
 }
 
 // todo: consider having a singleton empty
@@ -81,7 +83,7 @@ impl<C> Default for StepOutput<C> {
 
 impl<C> StepOutput<C> {
     /// Output with messages only, nothing committed.
-    pub fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
+    fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
         StepOutput {
             msgs,
             committed: vec![],
@@ -233,12 +235,13 @@ mod tests {
     use tokio::time::Duration;
     use tokio_util::sync::CancellationToken;
 
-    use super::{NodeOutput, Raft, RaftError};
+    use super::{
+        Entry, Event, LogIndex, NodeOutput, PersistentState, Raft, RaftError, RaftMsg, Term,
+    };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
     use crate::raft::test_utils::test_raft;
-    use crate::types::{Entry, Event, LogIndex, PersistentState, RaftMsg, Term};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);

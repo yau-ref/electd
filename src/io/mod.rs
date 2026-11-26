@@ -1,8 +1,7 @@
 pub mod udp;
 pub mod util;
 
-use crate::raft::NodeOutput;
-use crate::types::{Command, RaftMsg};
+use crate::raft::{Command, NodeOutput, RaftMsg};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;

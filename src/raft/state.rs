@@ -3,7 +3,7 @@ use std::fmt::Display;
 use super::candidate::Candidate;
 use super::follower::Follower;
 use super::leader::Leader;
-use crate::types::{NodeId, PersistentState};
+use super::{NodeId, PersistentState};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum NodeRaftState {

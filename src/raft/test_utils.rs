@@ -4,8 +4,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::{
     io::event_stream,
     kv::KvCommand,
-    raft::{NodeOutput, Raft, log_storage::MemLogStorage},
-    types::{Entry, Event, NodeId, Payload, Term},
+    raft::{Entry, Event, NodeId, NodeOutput, Payload, Raft, Term, log_storage::MemLogStorage},
 };
 
 pub(super) fn test_raft(

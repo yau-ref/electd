@@ -9,7 +9,7 @@ use tokio;
 use tokio::sync::mpsc;
 
 use crate::kv::KvCommand;
-use crate::types::Event;
+use crate::raft::Event;
 
 struct Context {
     sender: mpsc::Sender<Event<KvCommand>>,

@@ -7,8 +7,7 @@ use super::follower::Follower;
 use super::leader::Leader;
 use super::log_storage::{LogStorage, LogStorageError};
 use super::state::NodeRaftState;
-use super::{Raft, StepOutput};
-use crate::types::{Command, Entry, Event, NodeId, Payload, RaftMsg, Term};
+use super::{Command, Entry, Event, NodeId, Payload, Raft, RaftMsg, StepOutput, Term};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Candidate {
@@ -132,13 +131,12 @@ mod tests {
 
     use super::Candidate;
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
     use crate::raft::follower::Follower;
     use crate::raft::leader::Leader;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, test_raft};
-    use crate::types::{AppendRequest, Event, RaftMsg, Term};
+    use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg, Term};
 
     fn expect_candidate(state: NodeRaftState) -> Candidate {
         match state {

@@ -1,6 +1,6 @@
 use crate::conf::ElectdConfig;
 use crate::io::udp::Peer;
-use crate::types::NodeId;
+use crate::raft::NodeId;
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 

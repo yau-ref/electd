@@ -1,5 +1,5 @@
 use crate::io::event_stream;
-use crate::types::{Command, RaftMsg};
+use crate::raft::{Command, RaftMsg};
 use log::warn;
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -77,7 +77,7 @@ mod tests {
 
     use super::node_events_stream;
     use crate::kv::KvCommand;
-    use crate::types::RaftMsg;
+    use crate::raft::RaftMsg;
 
     #[tokio::test]
     async fn bad_packet_is_skipped() -> std::io::Result<()> {

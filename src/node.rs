@@ -1,30 +1,20 @@
 use std::io;
-use std::path::Path;
 
 use futures::{FutureExt, StreamExt};
 use log::info;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::conf::{ElectdConfig, LogStorageKind};
 use crate::io::{Transport, TransportTask, event_stream};
-use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
+use crate::raft::log_storage::LogStorage;
 use crate::raft::{Command, NodeId, Raft, RaftError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
     #[error("{0}")]
-    LogStorage(LogStorageError),
-    #[error("{0}")]
     Raft(RaftError),
     #[error("transport failed: {0}")]
     Transport(io::Error),
-}
-
-impl From<LogStorageError> for NodeError {
-    fn from(err: LogStorageError) -> Self {
-        NodeError::LogStorage(err)
-    }
 }
 
 pub struct Node<C: Command> {
@@ -36,23 +26,13 @@ pub struct Node<C: Command> {
 }
 
 impl<C: Command> Node<C> {
-    // todo: ElectdConfig has too much unrelated options, better pass params in a different way
     pub fn new(
-        cfg: &ElectdConfig,
+        own_id: NodeId,
+        peers: Vec<NodeId>,
+        storage: Box<dyn LogStorage<C>>,
         transport: Transport<C>,
         committed: mpsc::Sender<Vec<C>>,
-    ) -> Result<Self, NodeError> {
-        info!("log storage type: {:?}", cfg.log_storage);
-        let storage: Box<dyn LogStorage<C>> = match cfg.log_storage {
-            LogStorageKind::Mem => Box::new(MemLogStorage::<C>::new()),
-            LogStorageKind::RocksDb => {
-                let log_path = Path::new(&cfg.data_dir).join(&cfg.id).join("log");
-                let storage = RocksDbLogStorage::<C>::open(&log_path)?;
-                Box::new(storage)
-            }
-        };
-
-        info!("list of nodes: {:?}", cfg.nodes);
+    ) -> Self {
         let shutdown = CancellationToken::new();
         let (commands, app_msgs) = event_stream::<C>();
 
@@ -63,11 +43,6 @@ impl<C: Command> Node<C> {
             send_loop,
         } = transport;
 
-        let own_id = NodeId::from(cfg.id.as_str());
-        let peers: Vec<NodeId> = cfg
-            .peers()
-            .map(|(node_id, _)| NodeId::from(node_id.as_str()))
-            .collect();
         let raft = Raft::new(
             own_id,
             peers,
@@ -78,13 +53,13 @@ impl<C: Command> Node<C> {
             storage,
         );
 
-        Ok(Node {
+        Node {
             raft,
             recv_loop,
             send_loop,
             commands,
             shutdown,
-        })
+        }
     }
 
     /// Cancel it to stop the node. Await [`Node::run`] to know when it has stopped.
@@ -125,27 +100,15 @@ async fn stop_all_on_exit<T>(shutdown: CancellationToken, fut: impl Future<Outpu
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::time::Duration;
 
     use futures::{FutureExt, StreamExt, future};
 
     use super::{Node, NodeError};
-    use crate::conf::{ElectdConfig, LogStorageKind};
     use crate::io::{Transport, event_stream};
     use crate::kv::KvCommand;
+    use crate::raft::log_storage::MemLogStorage;
     use crate::raft::{NodeOutput, RaftMsg};
-
-    fn single_node_config() -> ElectdConfig {
-        ElectdConfig {
-            data_dir: String::new(), // not used by mem storage
-            log_storage: LogStorageKind::Mem,
-            http_api_port: 0,
-            id: "node0".to_string(),
-            // not used: the test transport has no socket
-            nodes: HashMap::from([("node0".to_string(), "127.0.0.1:0".to_string())]),
-        }
-    }
 
     /// A transport that is not connected to anything.
     fn null_transport() -> Transport<KvCommand> {
@@ -167,7 +130,13 @@ mod tests {
     #[tokio::test]
     async fn run_returns_after_shutdown() -> Result<(), NodeError> {
         let (committed, _committed) = event_stream::<Vec<KvCommand>>();
-        let node = Node::<KvCommand>::new(&single_node_config(), null_transport(), committed)?;
+        let node = Node::new(
+            "node0".into(),
+            vec![],
+            Box::new(MemLogStorage::<KvCommand>::new()),
+            null_transport(),
+            committed,
+        );
         let shutdown = node.cancellation_token();
         // spawning also checks at compile time that `run()` is Send
         let task = tokio::spawn(node.run());

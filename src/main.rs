@@ -1,15 +1,18 @@
 use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use config::Config;
 use electd::api::http::start_http_api;
-use electd::conf::ElectdConfig;
+use electd::conf::{ElectdConfig, LogStorageKind};
 use electd::io::util::{parse_node_addr, peers};
 use electd::io::{event_stream, udp};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
+use electd::raft::NodeId;
+use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use futures::StreamExt;
 use log::{error, info, warn};
 use tokio_stream::wrappers::ReceiverStream;
@@ -44,15 +47,21 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let transport = udp::transport::<KvCommand>(socket, peers(&cfg));
-    let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
-    let node = match Node::new(&cfg, transport, committed) {
-        Ok(node) => node,
+    info!("list of nodes: {:?}", cfg.nodes);
+    let peers = peers(&cfg);
+    let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
+    let transport = udp::transport::<KvCommand>(socket, peers);
+
+    let storage = match open_storage(&cfg) {
+        Ok(storage) => storage,
         Err(err) => {
-            error!("failed to start node: {}", err);
+            error!("failed to open log storage: {}", err);
             return ExitCode::FAILURE;
         }
     };
+    let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+    let own_id = NodeId::from(cfg.id.as_str());
+    let node = Node::new(own_id, peer_ids, storage, transport, committed);
     let node_shutdown = node.cancellation_token();
 
     tokio::spawn(handle_signals(node_shutdown.clone()));
@@ -89,6 +98,19 @@ async fn log_committed(mut committed: ReceiverStream<Vec<KvCommand>>) {
         // todo: apply to the state machine
         info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
     }
+}
+
+fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, LogStorageError> {
+    info!("log storage type: {:?}", cfg.log_storage);
+    let storage: Box<dyn LogStorage<KvCommand>> = match cfg.log_storage {
+        LogStorageKind::Mem => Box::new(MemLogStorage::<KvCommand>::new()),
+        LogStorageKind::RocksDb => {
+            let log_path = Path::new(&cfg.data_dir).join(&cfg.id).join("log");
+            let storage = RocksDbLogStorage::<KvCommand>::open(&log_path)?;
+            Box::new(storage)
+        }
+    };
+    Ok(storage)
 }
 
 async fn handle_signals(shutdown: CancellationToken) {

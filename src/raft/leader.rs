@@ -33,18 +33,32 @@ impl Leader {
                 accepted,
             }) => {
                 debug!("Received AppendResponse {} {}", sender, log_length);
-                if term != self.term || !accepted {
+                if term != self.term {
                     debug!(
                         "Ignoring AppendResponse from {} term={} accepted={}",
                         sender, term, accepted
                     );
                     return Ok((NodeRaftState::Leader(self), StepOutput::default()));
                 }
-                let Some(sent_length) = self.sent_length.get_mut(&sender) else {
+                let Some(sent_log_length) = self.sent_length.get_mut(&sender) else {
                     warn!("Ignoring AppendResponse from unknown node {}", sender);
                     return Ok((NodeRaftState::Leader(self), StepOutput::default()));
                 };
-                *sent_length = log_length;
+                if !accepted {
+                    // append was rejected, need to rollback followers log length
+                    let new_length = sent_log_length.saturating_sub(1).min(log_length);
+                    *sent_log_length = new_length;
+                    debug!(
+                        "AppendResponse rejected by {}, resending from {}",
+                        sender, new_length
+                    );
+                    let request = self.append_request(raft, new_length)?;
+                    return Ok((
+                        NodeRaftState::Leader(self),
+                        StepOutput::msgs(vec![NodeOutput::One((sender, request))]),
+                    ));
+                }
+                *sent_log_length = log_length;
                 let committed = self.commit_log(raft)?;
                 Ok((
                     NodeRaftState::Leader(self),

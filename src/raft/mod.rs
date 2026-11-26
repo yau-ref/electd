@@ -52,7 +52,7 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     events: EventStream<C>,
     log_storage: S,
     node_output: mpsc::Sender<NodeOutput<C>>,
-    stm_output: mpsc::Sender<Vec<C>>,
+    committed: mpsc::Sender<Vec<C>>,
 }
 
 #[derive(Debug)]
@@ -100,7 +100,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         commands: BoxStream<'static, C>,
         inbox: BoxStream<'static, RaftMsg<C>>,
         node_output: mpsc::Sender<NodeOutput<C>>,
-        stm_output: mpsc::Sender<Vec<C>>,
+        committed: mpsc::Sender<Vec<C>>,
         log_storage: S,
     ) -> Self {
         let commands = commands.map(Event::Command);
@@ -115,7 +115,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             election_timeout,
             events,
             node_output,
-            stm_output,
+            committed,
         }
     }
 
@@ -135,7 +135,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             }
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
-            Self::send_output(&self.node_output, &self.stm_output, output).await?;
+            Self::send_output(&self.node_output, &self.committed, output).await?;
             state = new_state
         }
 
@@ -183,18 +183,17 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
 
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
-        stm_output: &mpsc::Sender<Vec<C>>,
+        committed: &mpsc::Sender<Vec<C>>,
         output: StepOutput<C>,
     ) -> Result<(), RaftError> {
         // send fails only when the receiver is gone, the channel never reopens - no retry
-        let StepOutput { msgs, committed } = output;
-        if !committed.is_empty() {
-            stm_output
-                .send(committed)
+        if !output.committed.is_empty() {
+            committed
+                .send(output.committed)
                 .await
                 .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
-        for msg in msgs {
+        for msg in output.msgs {
             node_output
                 .send(msg)
                 .await
@@ -280,14 +279,14 @@ mod tests {
         let (_commands_sender, commands) = event_stream::<KvCommand>();
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
-        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
             commands.boxed(),
             inbox.boxed(),
             node_output_sender,
-            stm_output_sender,
+            committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
         );
 
@@ -329,14 +328,14 @@ mod tests {
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
-        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
             commands.boxed(),
             inbox.boxed(),
             node_output_sender,
-            stm_output_sender,
+            committed_sender,
             MemLogStorage::new(),
         );
 

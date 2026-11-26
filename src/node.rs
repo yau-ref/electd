@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::conf::{ElectdConfig, LogStorageKind};
-use crate::io::{Transport, TransportTask, event_stream, state_machine_output};
+use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use crate::raft::{Command, NodeId, Raft, RaftError};
 
@@ -19,8 +19,6 @@ pub enum NodeError {
     Raft(RaftError),
     #[error("transport failed: {0}")]
     Transport(io::Error),
-    #[error("state machine output failed: {0}")]
-    StateMachine(io::Error),
 }
 
 impl From<LogStorageError> for NodeError {
@@ -33,15 +31,17 @@ pub struct Node<C: Command> {
     raft: Raft<C, Box<dyn LogStorage<C>>>,
     recv_loop: TransportTask,
     send_loop: TransportTask,
-    stm_output: TransportTask,
-    // todo: expose it so node user can do something with this output
     commands: mpsc::Sender<C>,
     shutdown: CancellationToken,
 }
 
 impl<C: Command> Node<C> {
     // todo: ElectdConfig has too much unrelated options, better pass params in a different way
-    pub fn new(cfg: &ElectdConfig, transport: Transport<C>) -> Result<Self, NodeError> {
+    pub fn new(
+        cfg: &ElectdConfig,
+        transport: Transport<C>,
+        committed: mpsc::Sender<Vec<C>>,
+    ) -> Result<Self, NodeError> {
         info!("log storage type: {:?}", cfg.log_storage);
         let storage: Box<dyn LogStorage<C>> = match cfg.log_storage {
             LogStorageKind::Mem => Box::new(MemLogStorage::<C>::new()),
@@ -62,7 +62,6 @@ impl<C: Command> Node<C> {
             recv_loop,
             send_loop,
         } = transport;
-        let (stm_sender, stm_output) = state_machine_output::<C>();
 
         let own_id = NodeId::from(cfg.id.as_str());
         let peers: Vec<NodeId> = cfg
@@ -75,7 +74,7 @@ impl<C: Command> Node<C> {
             app_msgs.boxed(),
             inbox,
             outbox,
-            stm_sender,
+            committed,
             storage,
         );
 
@@ -83,7 +82,6 @@ impl<C: Command> Node<C> {
             raft,
             recv_loop,
             send_loop,
-            stm_output: stm_output.boxed(),
             commands,
             shutdown,
         })
@@ -106,18 +104,16 @@ impl<C: Command> Node<C> {
             .map(|result| result.unwrap_or(Ok(())));
         info!("node started");
 
-        let (raft, recv_loop, send_loop, stm_output) = tokio::join!(
+        let (raft, recv_loop, send_loop) = tokio::join!(
             stop_all_on_exit(self.shutdown.clone(), self.raft.run(self.shutdown.clone())),
             stop_all_on_exit(self.shutdown.clone(), recv_loop),
-            stop_all_on_exit(self.shutdown.clone(), self.send_loop),
-            stop_all_on_exit(self.shutdown, self.stm_output),
+            stop_all_on_exit(self.shutdown, self.send_loop),
         );
         info!("node stopped");
-        // todo: would be better to log all errors instead of just failing on the fist one
+        // todo: would be better to log all errors instead of just failing on the first one
         raft.map_err(NodeError::Raft)?;
         recv_loop.map_err(NodeError::Transport)?;
         send_loop.map_err(NodeError::Transport)?;
-        stm_output.map_err(NodeError::StateMachine)?;
         Ok(())
     }
 }
@@ -170,7 +166,8 @@ mod tests {
 
     #[tokio::test]
     async fn run_returns_after_shutdown() -> Result<(), NodeError> {
-        let node = Node::<KvCommand>::new(&single_node_config(), null_transport())?;
+        let (committed, _committed) = event_stream::<Vec<KvCommand>>();
+        let node = Node::<KvCommand>::new(&single_node_config(), null_transport(), committed)?;
         let shutdown = node.cancellation_token();
         // spawning also checks at compile time that `run()` is Send
         let task = tokio::spawn(node.run());

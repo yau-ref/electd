@@ -5,12 +5,14 @@ use std::time::Duration;
 use config::Config;
 use electd::api::http::start_http_api;
 use electd::conf::ElectdConfig;
-use electd::io::udp;
 use electd::io::util::{parse_node_addr, peers};
+use electd::io::{event_stream, udp};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
+use futures::StreamExt;
 use log::{error, info, warn};
+use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 /// How long a shutdown may take before the process is ended anyway
@@ -43,7 +45,8 @@ async fn main() -> ExitCode {
         }
     };
     let transport = udp::transport::<KvCommand>(socket, peers(&cfg));
-    let node = match Node::new(&cfg, transport) {
+    let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+    let node = match Node::new(&cfg, transport, committed) {
         Ok(node) => node,
         Err(err) => {
             error!("failed to start node: {}", err);
@@ -67,7 +70,8 @@ async fn main() -> ExitCode {
         result
     };
 
-    let (node_result, http_result) = tokio::join!(node.run(), http);
+    let committed_log = log_committed(committed_stream);
+    let (node_result, http_result, ()) = tokio::join!(node.run(), http, committed_log);
 
     if let Err(err) = node_result {
         error!("node failed: {}", err);
@@ -77,7 +81,14 @@ async fn main() -> ExitCode {
         error!("http api failed: {}", err);
         return ExitCode::FAILURE;
     }
-    return ExitCode::SUCCESS;
+    ExitCode::SUCCESS
+}
+
+async fn log_committed(mut committed: ReceiverStream<Vec<KvCommand>>) {
+    while let Some(cmds) = committed.next().await {
+        // todo: apply to the state machine
+        info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
+    }
 }
 
 async fn handle_signals(shutdown: CancellationToken) {

@@ -104,7 +104,7 @@ impl Follower {
             candidate_id,
             RaftMsg::VoteResponse {
                 sender: raft.own_id.clone(),
-                term: term,
+                term,
                 granted: agreed,
             },
         ));
@@ -116,7 +116,6 @@ impl Follower {
                 last_heartbeat,
                 voted_for,
                 leader_id,
-                ..self
             }),
             StepOutput::msgs(vec![response]),
         ))
@@ -139,7 +138,7 @@ impl Follower {
 
         let mut state = self;
         if sender_term > state.term {
-            info!("Got new leader = {:?}, term = {}", &sender, sender_term);
+            info!("Got new leader = {:?}, term = {}", sender, sender_term);
             state.term = sender_term;
             state.voted_for = None;
         }
@@ -163,10 +162,7 @@ impl Follower {
             raft.log_storage
                 .commit(commit_to)?
                 .into_iter()
-                .filter_map(|entry| match entry.payload {
-                    Payload::Command(cmd) => Some(cmd),
-                    Payload::Noop => None,
-                })
+                .filter_map(|entry| entry.payload.into_command())
                 .collect()
         } else {
             info!("Rejecting append!");
@@ -780,7 +776,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        assert_eq!(raft.log_storage.len(), 0);
+        assert!(raft.log_storage.is_empty());
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };

@@ -37,6 +37,11 @@ pub trait LogStorage<C>: Send {
     fn entry(&self, index: LogIndex) -> Result<Option<Entry<C>>, LogStorageError>;
     fn entries(&self, from_index: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError>;
     fn len(&self) -> LogIndex;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError>;
 
     /// Term of the last entry among the first `len` entries.
@@ -79,6 +84,10 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
 
     fn len(&self) -> LogIndex {
         (**self).len()
+    }
+
+    fn is_empty(&self) -> bool {
+        (**self).is_empty()
     }
 
     fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError> {

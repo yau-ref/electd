@@ -1,6 +1,21 @@
-use log::{debug, warn};
+use std::collections::HashMap;
+use std::time::Instant;
 
-use super::*;
+use log::{debug, info, warn};
+
+use super::follower::Follower;
+use super::log_storage::{LogStorage, LogStorageError};
+use super::state::NodeRaftState;
+use super::{
+    AppendRequest, Command, Entry, Event, LogIndex, NodeId, NodeOutput, Payload, Raft, RaftMsg,
+    StepOutput, Term,
+};
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Leader {
+    pub(super) term: Term,
+    pub(super) sent_length: HashMap<NodeId, LogIndex>,
+}
 
 impl Leader {
     pub(super) fn new(term: Term, peers: &[NodeId]) -> Self {
@@ -174,12 +189,13 @@ impl Leader {
 mod tests {
     use std::time::Instant;
 
+    use super::Leader;
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
+    use crate::raft::follower::Follower;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
+    use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::stm::{Follower, Leader, NodeRaftState};
-    use crate::types::{AppendRequest, Event, NodeId, RaftMsg};
+    use crate::raft::{AppendRequest, Event, NodeId, NodeOutput, RaftMsg};
 
     fn expect_leader(state: NodeRaftState) -> Leader {
         match state {

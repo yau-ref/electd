@@ -1,18 +1,15 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum;
 use axum::extract::{Json, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
-use tokio;
 use tokio::sync::mpsc;
 
 use crate::kv::KvCommand;
-use crate::types::Event;
 
 struct Context {
-    sender: mpsc::Sender<Event<KvCommand>>,
+    sender: mpsc::Sender<KvCommand>,
 }
 
 #[derive(Deserialize)]
@@ -23,7 +20,7 @@ struct SetParams {
 
 pub async fn start_http_api(
     addr: SocketAddr,
-    sender: mpsc::Sender<Event<KvCommand>>,
+    sender: mpsc::Sender<KvCommand>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context { sender });
@@ -41,10 +38,10 @@ pub async fn start_http_api(
 async fn push(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {
     let _ = ctx
         .sender
-        .send(Event::Command(KvCommand::Set {
+        .send(KvCommand::Set {
             key: params.key,
             value: params.value,
-        }))
+        })
         .await;
     "OK"
 }

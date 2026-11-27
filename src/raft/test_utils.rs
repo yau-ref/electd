@@ -1,11 +1,21 @@
+use std::time::Duration;
+
 use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
     io::event_stream,
     kv::KvCommand,
-    raft::{NodeOutput, Raft, log_storage::MemLogStorage},
-    types::{Entry, Event, NodeId, Payload, Term},
+    raft::{
+        Entry, NodeId, NodeOutput, Payload, PeerChannels, Raft, RaftMsg, Term, Timeouts,
+        log_storage::MemLogStorage,
+    },
+};
+
+/// Fixed timeouts, so tests don't depend on a random value.
+pub(super) const TEST_TIMEOUTS: Timeouts = Timeouts {
+    election: Duration::from_millis(5000),
+    heartbeat: Duration::from_millis(3000),
 };
 
 pub(super) fn test_raft(
@@ -15,25 +25,28 @@ pub(super) fn test_raft(
     ReceiverStream<NodeOutput<KvCommand>>,
     ReceiverStream<Vec<KvCommand>>,
 ) {
-    let (_, app_msgs) = event_stream::<Event<KvCommand>>();
-    let (_, node_msgs) = event_stream::<Event<KvCommand>>();
+    let (_, commands) = event_stream::<KvCommand>();
+    let (_, inbox) = event_stream::<RaftMsg<KvCommand>>();
     let (node_output_sender, node_output) = event_stream::<NodeOutput<KvCommand>>();
-    let (stm_output_sender, stm_output) = event_stream::<Vec<KvCommand>>();
+    let (committed_sender, committed) = event_stream::<Vec<KvCommand>>();
 
     let peers: Vec<NodeId> = (1..=num_peers)
         .map(|index| format!("node{}", index).into())
         .collect();
 
-    let raft = Raft::new_simple(
+    let raft = Raft::new(
         "node0".into(),
         peers,
-        app_msgs.boxed(),
-        node_msgs.boxed(),
-        node_output_sender,
-        stm_output_sender,
+        PeerChannels {
+            inbox: inbox.boxed(),
+            outbox: node_output_sender,
+        },
+        commands.boxed(),
+        committed_sender,
         MemLogStorage::new(),
+        TEST_TIMEOUTS,
     );
-    (raft, node_output, stm_output)
+    (raft, node_output, committed)
 }
 
 /// No-op log entry, as a new leader appends it.

@@ -1,4 +1,21 @@
-use super::*;
+use std::time::Instant;
+
+use log::info;
+
+use super::candidate::Candidate;
+use super::log_storage::{LogStorage, LogStorageError};
+use super::state::NodeRaftState;
+use super::{
+    AppendRequest, Command, Entry, Event, NodeId, NodeOutput, Raft, RaftMsg, StepOutput, Term,
+};
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Follower {
+    pub(super) term: Term,
+    pub(super) last_heartbeat: Instant,
+    pub(super) leader_id: Option<NodeId>,
+    pub(super) voted_for: Option<NodeId>,
+}
 
 impl Follower {
     pub(super) fn new(term: Term, now: Instant) -> Self {
@@ -46,8 +63,7 @@ impl Follower {
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         info!("Current committed {}", raft.log_storage.committed());
-        // todo: don't like this casting
-        if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
+        if now - self.last_heartbeat > raft.timeouts.election {
             let new_term = self.term + 1;
             info!(
                 "No leader for too long, starting election, term = {}",
@@ -224,12 +240,13 @@ impl Follower {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use super::Follower;
     use crate::kv::KvCommand;
-    use crate::raft::NodeOutput;
+    use crate::raft::candidate::Candidate;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
+    use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::stm::{Candidate, Follower, NodeRaftState};
-    use crate::types::{AppendRequest, Event, RaftMsg};
+    use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() -> Result<(), LogStorageError> {
@@ -248,7 +265,7 @@ mod tests {
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.msgs.is_empty());
 
-        let last_heartbeat = now - Duration::from_millis(raft.election_timeout as u64 + 1);
+        let last_heartbeat = now - (raft.timeouts.election + Duration::from_millis(1));
 
         let (new_state, out) = Follower {
             term,

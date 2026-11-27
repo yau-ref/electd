@@ -5,5 +5,3 @@ pub mod kv;
 pub mod logger;
 pub mod node;
 pub mod raft;
-pub mod stm;
-pub mod types;

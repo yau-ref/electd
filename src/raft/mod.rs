@@ -2,27 +2,75 @@ mod candidate;
 mod follower;
 mod leader;
 pub mod log_storage;
+mod state;
 #[cfg(test)]
 mod test_utils;
+mod types;
 
-use crate::stm::{Candidate, Follower, Leader, NodeRaftState};
-use crate::types::*;
+pub use types::{AppendRequest, Command, Entry, LogIndex, NodeId, Payload, RaftMsg, Term};
+
+use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
-use rand;
+use state::NodeRaftState;
+use std::ops::RangeInclusive;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tokio_util::sync::CancellationToken;
+use types::{Event, PersistentState};
 
-// todo: make this configurable
-// election timeout is a random value between 150ms and 300ms
-// which serves two purposes: start election when no heartbeat come from leader and
-// to restart an ongoing election if it takes too long
-const ELECTION_TIMEOUT_MIN_MILLIS: usize = 5000; // 150ms in the paper
-const ELECTION_TIMEOUT_MAX_MILLIS: usize = 6000; // 300ms in the paper
-const HEARTBEAT_MILLIS: u64 = 3000; // supposed to be /10 of election timeout
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// Starts an election when no heartbeat comes from the leader,
+    /// and restarts an ongoing election that takes too long.
+    /// The caller picks it at random, so nodes don't time out together
+    /// (the paper uses a value between 150ms and 300ms)
+    pub election: Duration,
+    /// Interval between ticks - the leader sends a heartbeat on each tick.
+    /// Should be about 1/10 of the election timeout
+    pub heartbeat: Duration,
+}
+
+impl Timeouts {
+    pub const ELECTION_MIN_MS: u64 = 150;
+    pub const ELECTION_MAX_MS: u64 = 300;
+    pub const HEARTBEAT_MS: u64 = 50;
+
+    pub fn default_randomized() -> Self {
+        Timeouts {
+            election: Duration::from_millis(rand::random_range(
+                Self::ELECTION_MIN_MS..=Self::ELECTION_MAX_MS,
+            )),
+            heartbeat: Duration::from_millis(Self::HEARTBEAT_MS),
+        }
+    }
+
+    pub fn new(election_ms: RangeInclusive<u64>, heartbeat_ms: u64) -> Result<Self, TimeoutsError> {
+        if heartbeat_ms == 0 {
+            return Err(TimeoutsError::ZeroHeartbeat);
+        }
+        if election_ms.is_empty() {
+            return Err(TimeoutsError::EmptyElectionRange {
+                min: *election_ms.start(),
+                max: *election_ms.end(),
+            });
+        }
+        Ok(Timeouts {
+            election: Duration::from_millis(rand::random_range(election_ms)),
+            heartbeat: Duration::from_millis(heartbeat_ms),
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TimeoutsError {
+    #[error("election timeout min ({min}ms) is greater than max ({max}ms)")]
+    EmptyElectionRange { min: u64, max: u64 },
+    #[error("heartbeat must be greater than 0")]
+    ZeroHeartbeat,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {
@@ -42,13 +90,19 @@ impl From<LogStorageError> for RaftError {
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
-    // todo: might need mutex here
     own_id: NodeId,
-    election_timeout: usize,
+    timeouts: Timeouts,
     events: EventStream<C>,
     log_storage: S,
     node_output: mpsc::Sender<NodeOutput<C>>,
-    stm_output: mpsc::Sender<Vec<C>>,
+    committed: mpsc::Sender<Vec<C>>,
+}
+
+pub struct PeerChannels<C> {
+    /// Messages from other nodes
+    pub inbox: BoxStream<'static, RaftMsg<C>>,
+    /// Messages for other nodes
+    pub outbox: mpsc::Sender<NodeOutput<C>>,
 }
 
 #[derive(Debug)]
@@ -57,16 +111,15 @@ pub enum NodeOutput<C> {
     One((NodeId, RaftMsg<C>)),
 }
 
-/// What a single step of the state machine produced.
+/// What a single step of Raft produced.
 #[derive(Debug)]
-pub struct StepOutput<C> {
+struct StepOutput<C> {
     // messages for other nodes
-    pub msgs: Vec<NodeOutput<C>>,
+    msgs: Vec<NodeOutput<C>>,
     // commands that just became committed, in log order
-    pub committed: Vec<C>,
+    committed: Vec<C>,
 }
 
-// todo: consider having a singleton empty
 // written by hand: #[derive(Default)] would require C: Default
 impl<C> Default for StepOutput<C> {
     fn default() -> Self {
@@ -79,7 +132,7 @@ impl<C> Default for StepOutput<C> {
 
 impl<C> StepOutput<C> {
     /// Output with messages only, nothing committed.
-    pub fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
+    fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
         StepOutput {
             msgs,
             committed: vec![],
@@ -87,54 +140,33 @@ impl<C> StepOutput<C> {
     }
 }
 
-pub type EventStream<C> = BoxStream<'static, Event<C>>;
+type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(
-        cfg: &crate::conf::ElectdConfig,
-        app_msgs: EventStream<C>,
-        node_msgs: EventStream<C>,
-        node_output: mpsc::Sender<NodeOutput<C>>,
-        stm_output: mpsc::Sender<Vec<C>>,
+        own_id: NodeId,
+        peers: Vec<NodeId>,
+        peer_channels: PeerChannels<C>,
+        commands: BoxStream<'static, C>,
+        committed: mpsc::Sender<Vec<C>>,
         log_storage: S,
+        timeouts: Timeouts,
     ) -> Self {
-        let own_id = NodeId::from(cfg.id.as_str());
-        let peers: Vec<NodeId> = cfg
-            .peers()
-            .map(|(node_id, _)| NodeId::from(node_id.as_str()))
-            .collect();
-        let events: EventStream<C> = futures::stream::select(app_msgs, node_msgs).boxed();
-        let election_timeout =
-            rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
+        let PeerChannels {
+            inbox,
+            outbox: node_output,
+        } = peer_channels;
+        let commands = commands.map(Event::Command);
+        let inbox = inbox.map(Event::Msg);
+        let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
         Raft {
             peers,
             log_storage,
             own_id,
-            election_timeout,
+            timeouts,
             events,
             node_output,
-            stm_output,
-        }
-    }
-
-    // todo: this is for tests only
-    pub fn new_simple(
-        node_id: NodeId,
-        peers: Vec<NodeId>,
-        app_msgs: EventStream<C>,
-        node_msgs: EventStream<C>,
-        node_output: mpsc::Sender<NodeOutput<C>>,
-        stm_output: mpsc::Sender<Vec<C>>,
-        log_storage: S,
-    ) -> Self {
-        Raft {
-            peers,
-            node_output,
-            stm_output,
-            log_storage,
-            own_id: node_id,
-            election_timeout: 1000,
-            events: futures::stream::select(app_msgs, node_msgs).boxed(),
+            committed,
         }
     }
 
@@ -142,7 +174,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let mut state = self.initial_state(Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
-        let mut ticks = interval(Duration::from_millis(HEARTBEAT_MILLIS));
+        let mut ticks = interval(self.timeouts.heartbeat);
 
         while let Some(event) = tokio::select! {
             _ = shutdown.cancelled() => None,
@@ -154,7 +186,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             }
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
-            Self::send_output(&self.node_output, &self.stm_output, output).await?;
+            Self::send_output(&self.node_output, &self.committed, output).await?;
             state = new_state
         }
 
@@ -202,18 +234,17 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
 
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
-        stm_output: &mpsc::Sender<Vec<C>>,
+        committed: &mpsc::Sender<Vec<C>>,
         output: StepOutput<C>,
     ) -> Result<(), RaftError> {
-        // send fails only when the receiver is gone, the channel never reopens - no rety
-        let StepOutput { msgs, committed } = output;
-        if !committed.is_empty() {
-            stm_output
-                .send(committed)
+        // send fails only when the receiver is gone, the channel never reopens - no retry
+        if !output.committed.is_empty() {
+            committed
+                .send(output.committed)
                 .await
                 .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
-        for msg in msgs {
+        for msg in output.msgs {
             node_output
                 .send(msg)
                 .await
@@ -231,12 +262,14 @@ mod tests {
     use tokio::time::Duration;
     use tokio_util::sync::CancellationToken;
 
-    use super::{NodeOutput, Raft, RaftError};
+    use super::{
+        Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft, RaftError,
+        RaftMsg, Term,
+    };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
-    use crate::raft::test_utils::test_raft;
-    use crate::types::{Entry, Event, LogIndex, PersistentState, RaftMsg, Term};
+    use crate::raft::test_utils::{TEST_TIMEOUTS, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);
@@ -295,30 +328,33 @@ mod tests {
     #[tokio::test]
     async fn run_stops_without_sending_when_persist_fails() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
-        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
-        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
-        let raft = Raft::new_simple(
+        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            node_output_sender,
-            stm_output_sender,
+            PeerChannels {
+                inbox: inbox.boxed(),
+                outbox: node_output_sender,
+            },
+            commands.boxed(),
+            committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
+            TEST_TIMEOUTS,
         );
 
         // a follower answers a vote request, so this step has a message to send.
         // run() also sees a tick at the start, and select! picks the order at random.
         // The tick keeps term 0, so its persist succeeds: only the vote step can fail.
-        node_sender
-            .send(Event::Msg(RaftMsg::VoteRequest {
+        inbox_sender
+            .send(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
                 term: 1,
                 log_length: 0,
                 log_term: 0,
-            }))
+            })
             .await
             .unwrap();
 
@@ -343,29 +379,32 @@ mod tests {
     #[tokio::test]
     async fn run_stops_when_output_channel_is_closed() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_app_sender, app_msgs) = event_stream::<Event<KvCommand>>();
-        let (node_sender, node_msgs) = event_stream::<Event<KvCommand>>();
+        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
-        let (stm_output_sender, _stm_output) = event_stream::<Vec<KvCommand>>();
-        let raft = Raft::new_simple(
+        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            app_msgs.boxed(),
-            node_msgs.boxed(),
-            node_output_sender,
-            stm_output_sender,
+            PeerChannels {
+                inbox: inbox.boxed(),
+                outbox: node_output_sender,
+            },
+            commands.boxed(),
+            committed_sender,
             MemLogStorage::new(),
+            TEST_TIMEOUTS,
         );
 
         // a follower answers a vote request, so this step has a message to send
-        node_sender
-            .send(Event::Msg(RaftMsg::VoteRequest {
+        inbox_sender
+            .send(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
                 term: 1,
                 log_length: 0,
                 log_term: 0,
-            }))
+            })
             .await
             .unwrap();
 

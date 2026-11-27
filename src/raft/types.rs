@@ -14,7 +14,7 @@ pub trait Command: Clone + Debug + Serialize + DeserializeOwned + Send + 'static
 impl<T> Command for T where T: Clone + Debug + Serialize + DeserializeOwned + Send + 'static {}
 
 #[derive(Debug)]
-pub enum Event<C> {
+pub(super) enum Event<C> {
     Tick,
     Msg(RaftMsg<C>),
     // Command from a client to append to the log
@@ -71,9 +71,6 @@ pub struct PersistentState {
     pub vote: Option<NodeId>,
 }
 
-// need command index
-// also need last committed index
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry<C> {
     pub term: Term,
@@ -100,7 +97,7 @@ impl<C> Payload<C> {
 impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RaftMsg::VoteRequest { term, .. } => write!(f, "VoteReques term={}", term),
+            RaftMsg::VoteRequest { term, .. } => write!(f, "VoteRequest term={}", term),
             RaftMsg::VoteResponse {
                 sender,
                 term,
@@ -112,7 +109,7 @@ impl<C> Display for RaftMsg<C> {
                     sender, term, granted
                 )
             }
-            RaftMsg::AppendRequest(req) => write!(f, "AppendRequest term={} ", req.term),
+            RaftMsg::AppendRequest(req) => write!(f, "AppendRequest term={}", req.term),
             RaftMsg::AppendResponse {
                 term,
                 accepted,

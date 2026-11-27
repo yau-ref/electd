@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, NodeId, Raft, RaftError, Timeouts};
+use crate::raft::{Command, NodeId, Raft, RaftError, RaftInputs, RaftOutputs, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -47,10 +47,14 @@ impl<C: Command> Node<C> {
         let raft = Raft::new(
             own_id,
             peers,
-            app_msgs.boxed(),
-            inbox,
-            outbox,
-            committed,
+            RaftInputs {
+                commands: app_msgs.boxed(),
+                inbox,
+            },
+            RaftOutputs {
+                node_output: outbox,
+                committed,
+            },
             storage,
             timeouts,
         );

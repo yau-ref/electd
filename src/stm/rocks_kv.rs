@@ -55,3 +55,50 @@ impl RocksDbKvStm {
             .map_err(|err| StmError::Backend(err.into()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RocksDbKvStm;
+    use crate::io::event_stream;
+    use crate::kv::KvCommand;
+    use crate::stm::StmError;
+
+    fn set(key: &str, value: &str) -> KvCommand {
+        KvCommand::Set {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+
+    fn delete(key: &str) -> KvCommand {
+        KvCommand::Delete { key: key.into() }
+    }
+
+    /// Value stored under `key`, None if there is no such key.
+    fn get(stm: &RocksDbKvStm, key: &str) -> Option<String> {
+        stm.db
+            .get(key)
+            .unwrap()
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn set_update_and_delete() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let (_committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+        let stm = RocksDbKvStm::open(dir.path(), committed_stream)?;
+
+        stm.apply(vec![set("a", "1"), set("b", "2")])?;
+        assert_eq!(get(&stm, "a"), Some("1".to_string()));
+        assert_eq!(get(&stm, "b"), Some("2".to_string()));
+
+        stm.apply(vec![set("a", "3")])?;
+        assert_eq!(get(&stm, "a"), Some("3".to_string()));
+
+        stm.apply(vec![delete("a")])?;
+        assert_eq!(get(&stm, "a"), None);
+        // other keys are not touched
+        assert_eq!(get(&stm, "b"), Some("2".to_string()));
+        Ok(())
+    }
+}

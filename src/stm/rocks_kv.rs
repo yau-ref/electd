@@ -73,6 +73,7 @@ pub struct RocksDbKvReader {
     db: Arc<DB>,
 }
 
+// todo: this can be part of api so it can be used for any kv stm
 impl RocksDbKvReader {
     pub fn get(&self, key: &str) -> Result<Option<String>, StmError> {
         self.db

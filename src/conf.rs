@@ -11,11 +11,19 @@ pub enum LogStorageKind {
     RocksDb,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StmBackend {
+    Rocks,
+    Log,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ElectdConfig {
     // each node keeps its data in `<data_dir>/<id>`
     pub data_dir: String,
     pub log_storage: LogStorageKind,
+    pub stm_backend: StmBackend,
     pub http_api_port: u16,
     pub id: String,
     pub nodes: HashMap<String, String>,

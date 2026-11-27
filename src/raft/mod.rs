@@ -99,18 +99,11 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     committed: mpsc::Sender<Vec<C>>,
 }
 
-pub struct RaftInputs<C> {
-    /// Commands from the application
-    pub commands: BoxStream<'static, C>,
+pub struct PeerChannels<C> {
     /// Messages from other nodes
     pub inbox: BoxStream<'static, RaftMsg<C>>,
-}
-
-pub struct RaftOutputs<C> {
     /// Messages for other nodes
-    pub node_output: mpsc::Sender<NodeOutput<C>>,
-    /// Committed commands
-    pub committed: mpsc::Sender<Vec<C>>,
+    pub outbox: mpsc::Sender<NodeOutput<C>>,
 }
 
 #[derive(Debug)]
@@ -155,17 +148,18 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(
         own_id: NodeId,
         peers: Vec<NodeId>,
-        inputs: RaftInputs<C>,
-        outputs: RaftOutputs<C>,
+        peer_channels: PeerChannels<C>,
+        commands: BoxStream<'static, C>,
+        committed: mpsc::Sender<Vec<C>>,
         log_storage: S,
         timeouts: Timeouts,
     ) -> Self {
-        let RaftOutputs {
-            node_output,
-            committed,
-        } = outputs;
-        let commands = inputs.commands.map(Event::Command);
-        let inbox = inputs.inbox.map(Event::Msg);
+        let PeerChannels {
+            inbox,
+            outbox: node_output,
+        } = peer_channels;
+        let commands = commands.map(Event::Command);
+        let inbox = inbox.map(Event::Msg);
         let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
         Raft {
             peers,
@@ -271,8 +265,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Entry, Event, LogIndex, NodeOutput, PersistentState, Raft, RaftError, RaftInputs, RaftMsg,
-        RaftOutputs, Term,
+        Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft, RaftError,
+        RaftMsg, Term,
     };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
@@ -343,14 +337,12 @@ mod tests {
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            RaftInputs {
-                commands: commands.boxed(),
+            PeerChannels {
                 inbox: inbox.boxed(),
+                outbox: node_output_sender,
             },
-            RaftOutputs {
-                node_output: node_output_sender,
-                committed: committed_sender,
-            },
+            commands.boxed(),
+            committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
             TEST_TIMEOUTS,
         );
@@ -397,14 +389,12 @@ mod tests {
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
-            RaftInputs {
-                commands: commands.boxed(),
+            PeerChannels {
                 inbox: inbox.boxed(),
+                outbox: node_output_sender,
             },
-            RaftOutputs {
-                node_output: node_output_sender,
-                committed: committed_sender,
-            },
+            commands.boxed(),
+            committed_sender,
             MemLogStorage::new(),
             TEST_TIMEOUTS,
         );

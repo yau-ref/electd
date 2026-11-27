@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, NodeId, Raft, RaftError, RaftInputs, RaftOutputs, Timeouts};
+use crate::raft::{Command, NodeId, Raft, RaftError, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -38,8 +38,7 @@ impl<C: Command> Node<C> {
         let (commands, app_msgs) = event_stream::<C>();
 
         let Transport {
-            inbox,
-            outbox,
+            channels,
             recv_loop,
             send_loop,
         } = transport;
@@ -47,14 +46,9 @@ impl<C: Command> Node<C> {
         let raft = Raft::new(
             own_id,
             peers,
-            RaftInputs {
-                commands: app_msgs.boxed(),
-                inbox,
-            },
-            RaftOutputs {
-                node_output: outbox,
-                committed,
-            },
+            channels,
+            app_msgs.boxed(),
+            committed,
             storage,
             timeouts,
         );
@@ -114,15 +108,17 @@ mod tests {
     use crate::io::{Transport, event_stream};
     use crate::kv::KvCommand;
     use crate::raft::log_storage::MemLogStorage;
-    use crate::raft::{NodeOutput, RaftMsg, Timeouts};
+    use crate::raft::{NodeOutput, PeerChannels, RaftMsg, Timeouts};
 
     /// A transport that is not connected to anything.
     fn null_transport() -> Transport<KvCommand> {
         let (_, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (outbox, mut sent) = event_stream::<NodeOutput<KvCommand>>();
         Transport {
-            inbox: inbox.boxed(),
-            outbox,
+            channels: PeerChannels {
+                inbox: inbox.boxed(),
+                outbox,
+            },
             // never ends by itself, so the test also checks that the node cancels it
             recv_loop: future::pending::<Result<(), std::io::Error>>().boxed(),
             send_loop: async move {

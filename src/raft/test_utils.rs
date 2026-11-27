@@ -7,8 +7,8 @@ use crate::{
     io::event_stream,
     kv::KvCommand,
     raft::{
-        Entry, NodeId, NodeOutput, Payload, Raft, RaftInputs, RaftMsg, RaftOutputs, Term,
-        Timeouts, log_storage::MemLogStorage,
+        Entry, NodeId, NodeOutput, Payload, PeerChannels, Raft, RaftMsg, Term, Timeouts,
+        log_storage::MemLogStorage,
     },
 };
 
@@ -37,14 +37,12 @@ pub(super) fn test_raft(
     let raft = Raft::new(
         "node0".into(),
         peers,
-        RaftInputs {
-            commands: commands.boxed(),
+        PeerChannels {
             inbox: inbox.boxed(),
+            outbox: node_output_sender,
         },
-        RaftOutputs {
-            node_output: node_output_sender,
-            committed: committed_sender,
-        },
+        commands.boxed(),
+        committed_sender,
         MemLogStorage::new(),
         TEST_TIMEOUTS,
     );

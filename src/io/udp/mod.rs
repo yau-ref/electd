@@ -6,7 +6,7 @@ pub use output::node_udp_output;
 
 use super::Transport;
 use crate::conf;
-use crate::raft::{Command, NodeId};
+use crate::raft::{Command, NodeId, PeerChannels};
 use futures::{FutureExt, StreamExt};
 use log::info;
 use std::net::SocketAddr;
@@ -23,8 +23,10 @@ pub fn transport<C: Command>(socket: UdpSocket, peers: Vec<Peer>) -> Transport<C
     let (inbox, recv_loop) = node_events_stream::<C>(socket.clone());
     let (outbox, send_loop) = node_udp_output::<C>(socket, peers);
     Transport {
-        inbox: inbox.boxed(),
-        outbox,
+        channels: PeerChannels {
+            inbox: inbox.boxed(),
+            outbox,
+        },
         recv_loop: recv_loop.boxed(),
         send_loop: send_loop.boxed(),
     }

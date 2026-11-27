@@ -61,13 +61,17 @@ async fn main() -> ExitCode {
     };
     let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
     let own_id = NodeId::from(cfg.id.as_str());
-    let timeouts = match raft_timeouts(&cfg) {
+    let timeouts = match Timeouts::new(
+        cfg.election_timeout_min_ms..=cfg.election_timeout_max_ms,
+        cfg.heartbeat_ms,
+    ) {
         Ok(timeouts) => timeouts,
         Err(err) => {
             error!("invalid raft timeouts: {}", err);
             return ExitCode::FAILURE;
         }
     };
+    info!("raft timeouts: {:?}", timeouts);
     let node = Node::new(own_id, peer_ids, storage, transport, committed, timeouts);
     let node_shutdown = node.cancellation_token();
 
@@ -105,26 +109,6 @@ async fn log_committed(mut committed: ReceiverStream<Vec<KvCommand>>) {
         // todo: apply to the state machine
         info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
     }
-}
-
-fn raft_timeouts(cfg: &ElectdConfig) -> Result<Timeouts, String> {
-    let (min, max) = (cfg.election_timeout_min_ms, cfg.election_timeout_max_ms);
-    // both would panic later: random_range on an empty range, interval on a zero period
-    if min > max {
-        return Err(format!(
-            "election_timeout_min_ms ({}) is greater than election_timeout_max_ms ({})",
-            min, max
-        ));
-    }
-    if cfg.heartbeat_ms == 0 {
-        return Err("heartbeat_ms must be greater than 0".to_string());
-    }
-    let timeouts = Timeouts {
-        election: Duration::from_millis(rand::random_range(min..=max)),
-        heartbeat: Duration::from_millis(cfg.heartbeat_ms),
-    };
-    info!("raft timeouts: {:?}", timeouts);
-    Ok(timeouts)
 }
 
 fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, LogStorageError> {

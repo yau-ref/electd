@@ -14,6 +14,7 @@ use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
 use state::NodeRaftState;
+use std::ops::RangeInclusive;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
@@ -45,6 +46,30 @@ impl Timeouts {
             heartbeat: Duration::from_millis(Self::HEARTBEAT_MS),
         }
     }
+
+    pub fn new(election_ms: RangeInclusive<u64>, heartbeat_ms: u64) -> Result<Self, TimeoutsError> {
+        if heartbeat_ms == 0 {
+            return Err(TimeoutsError::ZeroHeartbeat);
+        }
+        if election_ms.is_empty() {
+            return Err(TimeoutsError::EmptyElectionRange {
+                min: *election_ms.start(),
+                max: *election_ms.end(),
+            });
+        }
+        Ok(Timeouts {
+            election: Duration::from_millis(rand::random_range(election_ms)),
+            heartbeat: Duration::from_millis(heartbeat_ms),
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TimeoutsError {
+    #[error("election timeout min ({min}ms) is greater than max ({max}ms)")]
+    EmptyElectionRange { min: u64, max: u64 },
+    #[error("heartbeat must be greater than 0")]
+    ZeroHeartbeat,
 }
 
 #[derive(Debug, thiserror::Error)]

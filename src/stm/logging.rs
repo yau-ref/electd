@@ -3,6 +3,7 @@ use log::info;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 
+use super::StmError;
 use crate::raft::Command;
 
 /// Logs every batch of committed commands
@@ -15,14 +16,15 @@ impl<C: Command> LoggingStm<C> {
         LoggingStm { committed }
     }
 
-    pub fn spawn(self) -> JoinHandle<()> {
+    pub fn spawn(self) -> JoinHandle<Result<(), StmError>> {
         tokio::spawn(self.run())
     }
 
-    async fn run(mut self) {
+    async fn run(mut self) -> Result<(), StmError> {
         while let Some(cmds) = self.committed.next().await {
             info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
         }
         info!("logging stm stopped");
+        Ok(())
     }
 }

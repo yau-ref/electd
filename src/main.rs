@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use config::Config;
 use electd::api::http::start_http_api;
-use electd::conf::{ElectdConfig, LogStorageKind};
+use electd::conf::{ElectdConfig, LogStorageKind, StmBackend};
 use electd::io::util::parse_node_addr;
 use electd::io::{Peer, event_stream, udp};
 use electd::kv::KvCommand;
@@ -13,8 +13,10 @@ use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use electd::raft::{NodeId, Timeouts};
-use electd::stm::LoggingStm;
+use electd::stm::{LoggingStm, RocksDbKvStm, StmError};
 use log::{error, info, warn};
+use tokio::task::JoinHandle;
+use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 /// How long a shutdown may take before the process is ended anyway
@@ -59,7 +61,13 @@ async fn main() -> ExitCode {
         }
     };
     let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
-    let stm = LoggingStm::new(committed_stream).spawn();
+    let stm = match spawn_stm(&cfg, committed_stream) {
+        Ok(stm) => stm,
+        Err(err) => {
+            error!("failed to open state machine: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
     let own_id = NodeId::from(cfg.id.as_str());
     let timeouts = match Timeouts::new(
         cfg.election_timeout_min_ms..=cfg.election_timeout_max_ms,
@@ -93,9 +101,17 @@ async fn main() -> ExitCode {
     let (node_result, http_result) = tokio::join!(node.run(), http);
 
     // the node is stopped, so the committed stream ends and the stm finishes
-    if let Err(err) = stm.await {
-        error!("state machine task failed: {}", err);
-        return ExitCode::FAILURE;
+    match stm.await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            error!("state machine failed: {}", err);
+            return ExitCode::FAILURE;
+        }
+        // the task panicked or was cancelled
+        Err(err) => {
+            error!("state machine task failed: {}", err);
+            return ExitCode::FAILURE;
+        }
     }
     if let Err(err) = node_result {
         error!("node failed: {}", err);
@@ -119,6 +135,21 @@ fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, Lo
         }
     };
     Ok(storage)
+}
+
+fn spawn_stm(
+    cfg: &ElectdConfig,
+    committed: ReceiverStream<Vec<KvCommand>>,
+) -> Result<JoinHandle<Result<(), StmError>>, StmError> {
+    info!("state machine backend: {:?}", cfg.stm_backend);
+    let stm = match cfg.stm_backend {
+        StmBackend::Log => LoggingStm::new(committed).spawn(),
+        StmBackend::Rocks => {
+            let kv_path = Path::new(&cfg.data_dir).join(&cfg.id).join("kv");
+            RocksDbKvStm::open(&kv_path, committed)?.spawn()
+        }
+    };
+    Ok(stm)
 }
 
 async fn handle_signals(shutdown: CancellationToken) {

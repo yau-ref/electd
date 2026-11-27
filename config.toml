@@ -3,4 +3,7 @@ data_dir = "data"
 log_storage = "rocksdb"
 http_api_port = 8888
 id = "node0"
+# election_timeout_min_ms = 5000
+# election_timeout_max_ms = 6000
+# heartbeat_ms = 3000
 nodes = { node0 = "127.0.0.1:8080", node1 = "127.0.0.1:8081", node2 = "127.0.0.1:8082" }

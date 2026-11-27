@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
+use crate::raft::Timeouts;
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogStorageKind {
@@ -17,6 +19,25 @@ pub struct ElectdConfig {
     pub http_api_port: u16,
     pub id: String,
     pub nodes: HashMap<String, String>,
+    // the election timeout is picked at random between min and max
+    #[serde(default = "default_election_timeout_min_ms")]
+    pub election_timeout_min_ms: u64,
+    #[serde(default = "default_election_timeout_max_ms")]
+    pub election_timeout_max_ms: u64,
+    #[serde(default = "default_heartbeat_ms")]
+    pub heartbeat_ms: u64,
+}
+
+fn default_election_timeout_min_ms() -> u64 {
+    Timeouts::ELECTION_MIN_MS
+}
+
+fn default_election_timeout_max_ms() -> u64 {
+    Timeouts::ELECTION_MAX_MS
+}
+
+fn default_heartbeat_ms() -> u64 {
+    Timeouts::HEARTBEAT_MS
 }
 
 impl ElectdConfig {

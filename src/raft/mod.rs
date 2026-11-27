@@ -90,7 +90,6 @@ impl From<LogStorageError> for RaftError {
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
-    // todo: might need mutex here
     own_id: NodeId,
     timeouts: Timeouts,
     events: EventStream<C>,
@@ -121,7 +120,6 @@ struct StepOutput<C> {
     committed: Vec<C>,
 }
 
-// todo: consider having a singleton empty
 // written by hand: #[derive(Default)] would require C: Default
 impl<C> Default for StepOutput<C> {
     fn default() -> Self {

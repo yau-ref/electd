@@ -1,33 +1,45 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Json, State};
-use axum::routing::{get, post};
-use serde::Deserialize;
+use axum::extract::{Json, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use log::error;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::kv::KvCommand;
+use crate::stm::{RocksDbKvReader, StmError};
 
 struct Context {
-    sender: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvCommand>,
+    // None when the state machine cannot be read (stm_backend = "log")
+    reader: Option<RocksDbKvReader>,
 }
 
-#[derive(Deserialize)]
-struct SetParams {
-    key: String,
+/// PUT body and GET response for one key
+#[derive(Serialize, Deserialize)]
+struct ValueBody {
     value: String,
 }
 
 pub async fn start_http_api(
     addr: SocketAddr,
-    sender: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvCommand>,
+    reader: Option<RocksDbKvReader>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
-    let state = Arc::new(Context { sender });
+    let state = Arc::new(Context { commands, reader });
 
     let router = axum::Router::new()
         .route("/status", get(status))
-        .route("/push", post(push))
+        .route("/kv", get(get_all))
+        .route(
+            "/kv/{key}",
+            get(get_value).put(set_value).delete(delete_value),
+        )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, router)
@@ -35,15 +47,74 @@ pub async fn start_http_api(
         .await
 }
 
-async fn push(State(ctx): State<Arc<Context>>, Json(params): Json<SetParams>) -> &'static str {
-    let _ = ctx
-        .sender
-        .send(KvCommand::Set {
-            key: params.key,
-            value: params.value,
-        })
-        .await;
-    "OK"
+async fn set_value(
+    State(ctx): State<Arc<Context>>,
+    Path(key): Path<String>,
+    Json(body): Json<ValueBody>,
+) -> StatusCode {
+    let cmd = KvCommand::Set {
+        key,
+        value: body.value,
+    };
+    submit(&ctx, cmd).await
+}
+
+async fn delete_value(State(ctx): State<Arc<Context>>, Path(key): Path<String>) -> StatusCode {
+    submit(&ctx, KvCommand::Delete { key }).await
+}
+
+async fn submit(ctx: &Context, cmd: KvCommand) -> StatusCode {
+    match ctx.commands.send(cmd).await {
+        Ok(()) => StatusCode::ACCEPTED,
+        // the receiver is gone, the node is stopping
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+async fn get_value(
+    State(ctx): State<Arc<Context>>,
+    Path(key): Path<String>,
+) -> Result<Json<ValueBody>, ReadError> {
+    let value = reader(&ctx)?.get(&key)?.ok_or(ReadError::NotFound)?;
+    Ok(Json(ValueBody { value }))
+}
+
+async fn get_all(
+    State(ctx): State<Arc<Context>>,
+) -> Result<Json<BTreeMap<String, String>>, ReadError> {
+    Ok(Json(reader(&ctx)?.all()?))
+}
+
+fn reader(ctx: &Context) -> Result<&RocksDbKvReader, ReadError> {
+    ctx.reader.as_ref().ok_or(ReadError::NotSupported)
+}
+
+enum ReadError {
+    NotSupported,
+    NotFound,
+    Stm(StmError),
+}
+
+impl From<StmError> for ReadError {
+    fn from(err: StmError) -> Self {
+        ReadError::Stm(err)
+    }
+}
+
+impl IntoResponse for ReadError {
+    fn into_response(self) -> Response {
+        match self {
+            ReadError::NotSupported => {
+                let msg = "this stm backend cannot be read";
+                (StatusCode::NOT_IMPLEMENTED, msg).into_response()
+            }
+            ReadError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ReadError::Stm(err) => {
+                error!("stm read failed: {}", err);
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        }
+    }
 }
 
 async fn status() -> &'static str {

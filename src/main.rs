@@ -13,7 +13,7 @@ use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use electd::raft::{NodeId, Timeouts};
-use electd::stm::{LoggingStm, RocksDbKvStm, StmError};
+use electd::stm::{LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
 use log::{error, info, warn};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
@@ -61,7 +61,7 @@ async fn main() -> ExitCode {
         }
     };
     let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
-    let stm = match spawn_stm(&cfg, committed_stream) {
+    let (stm, kv_reader) = match spawn_stm(&cfg, committed_stream) {
         Ok(stm) => stm,
         Err(err) => {
             error!("failed to open state machine: {}", err);
@@ -92,8 +92,13 @@ async fn main() -> ExitCode {
             return Ok(());
         }
         info!("starting api on {}", http_addr);
-        let result =
-            start_http_api(http_addr, commands, node_shutdown.clone().cancelled_owned()).await;
+        let result = start_http_api(
+            http_addr,
+            commands,
+            kv_reader,
+            node_shutdown.clone().cancelled_owned(),
+        )
+        .await;
         node_shutdown.cancel();
         result
     };
@@ -140,13 +145,15 @@ fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, Lo
 fn spawn_stm(
     cfg: &ElectdConfig,
     committed: ReceiverStream<Vec<KvCommand>>,
-) -> Result<JoinHandle<Result<(), StmError>>, StmError> {
+) -> Result<(JoinHandle<Result<(), StmError>>, Option<RocksDbKvReader>), StmError> {
     info!("state machine backend: {:?}", cfg.stm_backend);
     let stm = match cfg.stm_backend {
-        StmBackend::Log => LoggingStm::new(committed).spawn(),
+        StmBackend::Log => (LoggingStm::new(committed).spawn(), None),
         StmBackend::Rocks => {
             let kv_path = Path::new(&cfg.data_dir).join(&cfg.id).join("kv");
-            RocksDbKvStm::open(&kv_path, committed)?.spawn()
+            let stm = RocksDbKvStm::open(&kv_path, committed)?;
+            let reader = stm.reader();
+            (stm.spawn(), Some(reader))
         }
     };
     Ok(stm)

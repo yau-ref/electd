@@ -4,7 +4,7 @@ pub mod rocks;
 pub use mem::MemLogStorage;
 pub use rocks::RocksDbLogStorage;
 
-use std::pin::Pin;
+use futures::future::BoxFuture;
 
 use crate::raft::{Entry, LogIndex, PersistentState, Term};
 
@@ -28,8 +28,7 @@ pub enum LogStorageError {
     InvalidKey { key: Vec<u8> },
 }
 
-// todo: use BoxFuture here
-pub type PersistFuture<'a> = Pin<Box<dyn Future<Output = Result<(), LogStorageError>> + Send + 'a>>;
+pub type PersistFuture<'a> = BoxFuture<'a, Result<(), LogStorageError>>;
 
 pub trait LogStorage<C>: Send {
     fn append(&mut self, entry: Entry<C>) -> Result<LogIndex, LogStorageError>;

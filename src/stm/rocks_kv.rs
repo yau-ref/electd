@@ -47,6 +47,7 @@ impl RocksDbKvStm {
         for cmd in cmds {
             match cmd {
                 KvCommand::Set { key, value } => batch.put(key, value),
+                KvCommand::Delete { key } => batch.delete(key),
             }
         }
         self.db

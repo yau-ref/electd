@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use log::{debug, info, warn};
 
@@ -50,8 +50,7 @@ impl Candidate {
             }
         }
 
-        // todo: reconsider type casting
-        if now - self.election_started > Duration::from_millis(raft.election_timeout as u64) {
+        if now - self.election_started > raft.timeouts.election {
             return Ok(self.on_election_timeout(&raft.own_id, now));
         }
 

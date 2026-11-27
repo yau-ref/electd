@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, NodeId, Raft, RaftError};
+use crate::raft::{Command, NodeId, Raft, RaftError, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -32,6 +32,7 @@ impl<C: Command> Node<C> {
         storage: Box<dyn LogStorage<C>>,
         transport: Transport<C>,
         committed: mpsc::Sender<Vec<C>>,
+        timeouts: Timeouts,
     ) -> Self {
         let shutdown = CancellationToken::new();
         let (commands, app_msgs) = event_stream::<C>();
@@ -51,6 +52,7 @@ impl<C: Command> Node<C> {
             outbox,
             committed,
             storage,
+            timeouts,
         );
 
         Node {
@@ -108,7 +110,7 @@ mod tests {
     use crate::io::{Transport, event_stream};
     use crate::kv::KvCommand;
     use crate::raft::log_storage::MemLogStorage;
-    use crate::raft::{NodeOutput, RaftMsg};
+    use crate::raft::{NodeOutput, RaftMsg, Timeouts};
 
     /// A transport that is not connected to anything.
     fn null_transport() -> Transport<KvCommand> {
@@ -136,6 +138,10 @@ mod tests {
             Box::new(MemLogStorage::<KvCommand>::new()),
             null_transport(),
             committed,
+            Timeouts {
+                election: Duration::from_millis(5000),
+                heartbeat: Duration::from_millis(3000),
+            },
         );
         let shutdown = node.cancellation_token();
         // spawning also checks at compile time that `run()` is Send

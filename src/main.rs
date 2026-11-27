@@ -11,7 +11,7 @@ use electd::io::{event_stream, udp};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
-use electd::raft::NodeId;
+use electd::raft::{NodeId, Timeouts};
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use futures::StreamExt;
 use log::{error, info, warn};
@@ -61,7 +61,12 @@ async fn main() -> ExitCode {
     };
     let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
     let own_id = NodeId::from(cfg.id.as_str());
-    let node = Node::new(own_id, peer_ids, storage, transport, committed);
+    // todo: read from config
+    let timeouts = Timeouts {
+        election: Duration::from_millis(rand::random_range(5000..=6000)),
+        heartbeat: Duration::from_millis(3000),
+    };
+    let node = Node::new(own_id, peer_ids, storage, transport, committed, timeouts);
     let node_shutdown = node.cancellation_token();
 
     tokio::spawn(handle_signals(node_shutdown.clone()));

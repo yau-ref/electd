@@ -20,13 +20,32 @@ use tokio::time::{Duration, interval};
 use tokio_util::sync::CancellationToken;
 use types::{Event, PersistentState};
 
-// todo: make this configurable
-// election timeout is a random value between 150ms and 300ms
-// which serves two purposes: start election when no heartbeat come from leader and
-// to restart an ongoing election if it takes too long
-const ELECTION_TIMEOUT_MIN_MILLIS: usize = 5000; // 150ms in the paper
-const ELECTION_TIMEOUT_MAX_MILLIS: usize = 6000; // 300ms in the paper
-const HEARTBEAT_MILLIS: u64 = 3000; // supposed to be /10 of election timeout
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// Starts an election when no heartbeat comes from the leader,
+    /// and restarts an ongoing election that takes too long.
+    /// The caller picks it at random, so nodes don't time out together
+    /// (the paper uses a value between 150ms and 300ms)
+    pub election: Duration,
+    /// Interval between ticks - the leader sends a heartbeat on each tick.
+    /// Should be about 1/10 of the election timeout
+    pub heartbeat: Duration,
+}
+
+impl Timeouts {
+    pub const ELECTION_MIN_MS: u64 = 150;
+    pub const ELECTION_MAX_MS: u64 = 300;
+    pub const HEARTBEAT_MS: u64 = 50;
+
+    pub fn default_randomized() -> Self {
+        Timeouts {
+            election: Duration::from_millis(rand::random_range(
+                Self::ELECTION_MIN_MS..=Self::ELECTION_MAX_MS,
+            )),
+            heartbeat: Duration::from_millis(Self::HEARTBEAT_MS),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RaftError {
@@ -48,7 +67,7 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
     // todo: might need mutex here
     own_id: NodeId,
-    election_timeout: usize,
+    timeouts: Timeouts,
     events: EventStream<C>,
     log_storage: S,
     node_output: mpsc::Sender<NodeOutput<C>>,
@@ -102,18 +121,16 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         node_output: mpsc::Sender<NodeOutput<C>>,
         committed: mpsc::Sender<Vec<C>>,
         log_storage: S,
+        timeouts: Timeouts,
     ) -> Self {
         let commands = commands.map(Event::Command);
         let inbox = inbox.map(Event::Msg);
         let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
-        // todo: move it from here, make it a param
-        let election_timeout =
-            rand::random_range(ELECTION_TIMEOUT_MIN_MILLIS..=ELECTION_TIMEOUT_MAX_MILLIS);
         Raft {
             peers,
             log_storage,
             own_id,
-            election_timeout,
+            timeouts,
             events,
             node_output,
             committed,
@@ -124,7 +141,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let mut state = self.initial_state(Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
-        let mut ticks = interval(Duration::from_millis(HEARTBEAT_MILLIS));
+        let mut ticks = interval(self.timeouts.heartbeat);
 
         while let Some(event) = tokio::select! {
             _ = shutdown.cancelled() => None,
@@ -218,7 +235,7 @@ mod tests {
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
-    use crate::raft::test_utils::test_raft;
+    use crate::raft::test_utils::{TEST_TIMEOUTS, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);
@@ -289,6 +306,7 @@ mod tests {
             node_output_sender,
             committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
+            TEST_TIMEOUTS,
         );
 
         // a follower answers a vote request, so this step has a message to send.
@@ -338,6 +356,7 @@ mod tests {
             node_output_sender,
             committed_sender,
             MemLogStorage::new(),
+            TEST_TIMEOUTS,
         );
 
         // a follower answers a vote request, so this step has a message to send

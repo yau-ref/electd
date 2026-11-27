@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use log::info;
 
@@ -63,8 +63,7 @@ impl Follower {
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         info!("Current committed {}", raft.log_storage.committed());
-        // todo: don't like this casting
-        if now - self.last_heartbeat > Duration::from_millis(raft.election_timeout as u64) {
+        if now - self.last_heartbeat > raft.timeouts.election {
             let new_term = self.term + 1;
             info!(
                 "No leader for too long, starting election, term = {}",
@@ -266,7 +265,7 @@ mod tests {
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.msgs.is_empty());
 
-        let last_heartbeat = now - Duration::from_millis(raft.election_timeout as u64 + 1);
+        let last_heartbeat = now - (raft.timeouts.election + Duration::from_millis(1));
 
         let (new_state, out) = Follower {
             term,

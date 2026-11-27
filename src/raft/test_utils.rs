@@ -1,10 +1,21 @@
+use std::time::Duration;
+
 use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
     io::event_stream,
     kv::KvCommand,
-    raft::{Entry, NodeId, NodeOutput, Payload, Raft, RaftMsg, Term, log_storage::MemLogStorage},
+    raft::{
+        Entry, NodeId, NodeOutput, Payload, Raft, RaftMsg, Term, Timeouts,
+        log_storage::MemLogStorage,
+    },
+};
+
+/// Fixed timeouts, so tests don't depend on a random value.
+pub(super) const TEST_TIMEOUTS: Timeouts = Timeouts {
+    election: Duration::from_millis(5000),
+    heartbeat: Duration::from_millis(3000),
 };
 
 pub(super) fn test_raft(
@@ -31,6 +42,7 @@ pub(super) fn test_raft(
         node_output_sender,
         committed_sender,
         MemLogStorage::new(),
+        TEST_TIMEOUTS,
     );
     (raft, node_output, committed)
 }

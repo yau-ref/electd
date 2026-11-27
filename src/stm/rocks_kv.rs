@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use log::info;
-use rocksdb::{DB, Options, WriteBatch};
+use rocksdb::{DB, IteratorMode, Options, WriteBatch};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -11,7 +13,7 @@ use crate::kv::KvCommand;
 
 /// Key-value state machine backed by RocksDB
 pub struct RocksDbKvStm {
-    db: DB,
+    db: Arc<DB>,
     committed: ReceiverStream<Vec<KvCommand>>,
 }
 
@@ -25,7 +27,16 @@ impl RocksDbKvStm {
         opts.create_if_missing(true);
         let db = DB::open(&opts, path).map_err(|err| StmError::Backend(err.into()))?;
         info!("opened kv state machine at {:?}", path);
-        Ok(RocksDbKvStm { db, committed })
+        Ok(RocksDbKvStm {
+            db: Arc::new(db),
+            committed,
+        })
+    }
+
+    pub fn reader(&self) -> RocksDbKvReader {
+        RocksDbKvReader {
+            db: Arc::clone(&self.db),
+        }
     }
 
     pub fn spawn(self) -> JoinHandle<Result<(), StmError>> {
@@ -54,6 +65,35 @@ impl RocksDbKvStm {
             .write(batch)
             .map_err(|err| StmError::Backend(err.into()))
     }
+}
+
+/// Read access
+#[derive(Clone)]
+pub struct RocksDbKvReader {
+    db: Arc<DB>,
+}
+
+impl RocksDbKvReader {
+    pub fn get(&self, key: &str) -> Result<Option<String>, StmError> {
+        self.db
+            .get(key)
+            .map_err(|err| StmError::Backend(err.into()))?
+            .map(decode)
+            .transpose()
+    }
+
+    pub fn all(&self) -> Result<BTreeMap<String, String>, StmError> {
+        let mut pairs = BTreeMap::new();
+        for item in self.db.iterator(IteratorMode::Start) {
+            let (key, value) = item.map_err(|err| StmError::Backend(err.into()))?;
+            pairs.insert(decode(key.into_vec())?, decode(value.into_vec())?);
+        }
+        Ok(pairs)
+    }
+}
+
+fn decode(bytes: Vec<u8>) -> Result<String, StmError> {
+    String::from_utf8(bytes).map_err(|err| StmError::Decode(err.into()))
 }
 
 #[cfg(test)]

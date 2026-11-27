@@ -2,7 +2,7 @@ mod logging;
 mod rocks_kv;
 
 pub use logging::LoggingStm;
-pub use rocks_kv::RocksDbKvStm;
+pub use rocks_kv::{RocksDbKvReader, RocksDbKvStm};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
@@ -10,4 +10,6 @@ type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub enum StmError {
     #[error("state machine backend failed: {0}")]
     Backend(BoxError),
+    #[error("cannot decode stored data: {0}")]
+    Decode(BoxError),
 }

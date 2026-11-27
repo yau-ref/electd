@@ -3,10 +3,10 @@ pub mod util;
 
 use crate::raft::{NodeId, PeerChannels};
 use futures::future::BoxFuture;
-use util::parse_node_addr;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
+use util::parse_node_addr;
 
 pub type TransportTask = BoxFuture<'static, Result<(), std::io::Error>>;
 

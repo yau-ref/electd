@@ -13,9 +13,8 @@ use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use electd::raft::{NodeId, Timeouts};
-use futures::StreamExt;
+use electd::stm::LoggingStm;
 use log::{error, info, warn};
-use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 /// How long a shutdown may take before the process is ended anyway
@@ -60,6 +59,7 @@ async fn main() -> ExitCode {
         }
     };
     let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+    let stm = LoggingStm::new(committed_stream).spawn();
     let own_id = NodeId::from(cfg.id.as_str());
     let timeouts = match Timeouts::new(
         cfg.election_timeout_min_ms..=cfg.election_timeout_max_ms,
@@ -90,9 +90,13 @@ async fn main() -> ExitCode {
         result
     };
 
-    let committed_log = log_committed(committed_stream);
-    let (node_result, http_result, ()) = tokio::join!(node.run(), http, committed_log);
+    let (node_result, http_result) = tokio::join!(node.run(), http);
 
+    // the node is stopped, so the committed stream ends and the stm finishes
+    if let Err(err) = stm.await {
+        error!("state machine task failed: {}", err);
+        return ExitCode::FAILURE;
+    }
     if let Err(err) = node_result {
         error!("node failed: {}", err);
         return ExitCode::FAILURE;
@@ -102,13 +106,6 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
-}
-
-async fn log_committed(mut committed: ReceiverStream<Vec<KvCommand>>) {
-    while let Some(cmds) = committed.next().await {
-        // todo: apply to the state machine
-        info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
-    }
 }
 
 fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, LogStorageError> {

@@ -142,10 +142,12 @@ fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, Lo
     Ok(storage)
 }
 
+type StmTask = JoinHandle<Result<(), StmError>>;
+
 fn spawn_stm(
     cfg: &ElectdConfig,
     committed: ReceiverStream<Vec<KvCommand>>,
-) -> Result<(JoinHandle<Result<(), StmError>>, Option<RocksDbKvReader>), StmError> {
+) -> Result<(StmTask, Option<RocksDbKvReader>), StmError> {
     info!("state machine backend: {:?}", cfg.stm_backend);
     let stm = match cfg.stm_backend {
         StmBackend::Log => (LoggingStm::new(committed).spawn(), None),

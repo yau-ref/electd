@@ -1,6 +1,8 @@
 data_dir = "data"
 # "mem" or "rocksdb"
 log_storage = "rocksdb"
+# "rocks" or "log"
+stm_backend = "rocks"
 http_api_port = 8888
 id = "node0"
 # election_timeout_min_ms = 5000

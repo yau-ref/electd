@@ -6,8 +6,8 @@ use std::time::Duration;
 use config::Config;
 use electd::api::http::start_http_api;
 use electd::conf::{ElectdConfig, LogStorageKind};
-use electd::io::util::{parse_node_addr, peers};
-use electd::io::{event_stream, udp};
+use electd::io::util::parse_node_addr;
+use electd::io::{Peer, event_stream, udp};
 use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
@@ -40,7 +40,7 @@ async fn main() -> ExitCode {
     );
     let http_addr = SocketAddr::new(own_addr.ip(), cfg.http_api_port);
 
-    let socket = match udp::node_socket(&cfg).await {
+    let socket = match udp::node_socket(own_addr).await {
         Ok(socket) => socket,
         Err(err) => {
             error!("failed to bind to {}: {}", own_addr, err);
@@ -48,7 +48,7 @@ async fn main() -> ExitCode {
         }
     };
     info!("list of nodes: {:?}", cfg.nodes);
-    let peers = peers(&cfg);
+    let peers: Vec<Peer> = cfg.peers().map(|(id, addr)| Peer::new(id, addr)).collect();
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
     let transport = udp::transport::<KvCommand>(socket, peers);
 

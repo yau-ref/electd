@@ -1,5 +1,4 @@
-use super::Peer;
-use crate::io::event_stream;
+use crate::io::{Peer, event_stream};
 use crate::raft::{Command, NodeOutput};
 use futures::StreamExt;
 use log::{debug, error, warn};
@@ -72,7 +71,7 @@ mod tests {
     use tokio::net::UdpSocket;
 
     use super::node_udp_output;
-    use crate::io::udp::Peer;
+    use crate::io::Peer;
     use crate::kv::KvCommand;
     use crate::raft::{NodeOutput, RaftMsg};
 

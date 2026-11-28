@@ -36,12 +36,15 @@ impl Candidate {
             let msg_term = msg.term();
             if msg_term > self.term {
                 // a newer term exists: step down and handle the message as a follower
-                info!("Found newer term {}, going to become follower", msg_term);
+                info!(
+                    "{} | Found newer term {}, going to become follower",
+                    self, msg_term
+                );
                 return Follower::new(msg_term, now).act(raft, event, now);
             }
             if msg_term == self.term && matches!(msg, RaftMsg::AppendRequest(_)) {
                 // another node won the election in this term
-                info!("Another node is the leader of term {}", msg_term);
+                info!("{} | Another node is the leader of term {}", self, msg_term);
                 let follower = Follower {
                     voted_for: Some(raft.own_id.clone()),
                     ..Follower::new(self.term, now)
@@ -69,7 +72,7 @@ impl Candidate {
         own_id: &NodeId,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
-        info!("Restarting elections as timeout reached!");
+        info!("{} | Restarting elections as timeout reached!", self);
         (
             NodeRaftState::Follower(Follower {
                 term: self.term,
@@ -98,12 +101,12 @@ impl Candidate {
 
         let total_votes = self.votes.len();
         if total_votes > raft.peers.len().div_ceil(2) {
-            info!("Yaaay, I'm a leader now");
+            info!("{} | Yaaay, I'm a leader now", self);
             self.on_elected(raft)
         } else {
             info!(
-                "Got {} votes, which is not enough, waiting for more",
-                total_votes
+                "{} | Got {} votes, which is not enough, waiting for more",
+                self, total_votes
             );
             Ok((NodeRaftState::Candidate(self), StepOutput::default()))
         }

@@ -35,7 +35,10 @@ impl Leader {
             && msg.term() > self.term
         {
             let new_term = msg.term();
-            info!("Found newer term {}, I'm not a leader anymore", new_term);
+            info!(
+                "{} | Found newer term {}, I'm not a leader anymore",
+                self, new_term
+            );
             return Follower::new(new_term, now).act(raft, event, now);
         }
 
@@ -156,7 +159,7 @@ impl Leader {
         if majority_len > raft.log_storage.committed()
             && raft.log_storage.prefix_term(majority_len)? == Some(self.term)
         {
-            info!("Comitting! {}", majority_len);
+            info!("{} | Comitting! {}", self, majority_len);
             let committed: Vec<C> = raft
                 .log_storage
                 .commit(majority_len)?

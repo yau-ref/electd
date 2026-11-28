@@ -189,9 +189,6 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             _ = ticks.tick() => Some(Event::Tick),
             event = self.events.next() => event,
         } {
-            if let Event::Msg(_) = event {
-                info!("\x1b[31m{}\x1b[0m | event = {:?}", state, event);
-            }
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
             Self::send_output(&self.node_output, &self.committed, output).await?;

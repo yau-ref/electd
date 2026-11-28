@@ -15,6 +15,7 @@ use super::{
 pub(super) struct Leader {
     pub(super) term: Term,
     pub(super) sent_length: HashMap<NodeId, LogIndex>,
+    pub(super) acked_length: HashMap<NodeId, LogIndex>,
 }
 
 impl Leader {
@@ -24,6 +25,8 @@ impl Leader {
             // like nextIndex in the Raft paper: first assume every peer has the whole log.
             // A peer that does not have it rejects, and the leader steps back
             sent_length: peers.iter().map(|peer| (peer.clone(), log_len)).collect(),
+            // nothing is confirmed yet
+            acked_length: peers.iter().map(|peer| (peer.clone(), 0)).collect(),
         }
     }
 
@@ -79,6 +82,10 @@ impl Leader {
                     ));
                 }
                 *sent_log_length = log_length;
+                if let Some(acked) = self.acked_length.get_mut(&sender) {
+                    // a late reply to an older request must not lower it
+                    *acked = (*acked).max(log_length);
+                }
                 let committed = self.commit_log(raft)?;
                 Ok((
                     NodeRaftState::Leader(self),
@@ -148,7 +155,7 @@ impl Leader {
         &self,
         raft: &mut Raft<C, S>,
     ) -> Result<Vec<C>, LogStorageError> {
-        let mut lengths: Vec<_> = self.sent_length.values().copied().collect();
+        let mut lengths: Vec<_> = self.acked_length.values().copied().collect();
         lengths.push(raft.log_storage.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
 
@@ -635,6 +642,34 @@ mod tests {
             out.committed
         );
         assert_eq!(raft.log_storage.committed(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn leader_keeps_acked_length_on_late_append_response() -> Result<(), LogStorageError> {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let mut leader = Leader::new(term, &raft.peers, raft.log_storage.len());
+
+        // node1 confirms 3 entries, then a late reply to an older request arrives
+        for log_length in [3, 1] {
+            let (new_state, _) = leader.act(
+                &mut raft,
+                Event::Msg(RaftMsg::AppendResponse {
+                    sender: "node1".into(),
+                    term,
+                    accepted: true,
+                    log_length,
+                }),
+                Instant::now(),
+            )?;
+            leader = expect_leader(new_state);
+        }
+
+        // what node1 confirmed does not go back
+        assert_eq!(leader.acked_length.get("node1"), Some(&3));
+        // what to send next follows the last reply
+        assert_eq!(leader.sent_length.get("node1"), Some(&1));
         Ok(())
     }
 

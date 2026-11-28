@@ -38,8 +38,8 @@ async fn main() -> ExitCode {
         .nodes
         .get(&cfg.id)
         .expect("node id should be in the list of nodes");
-    let node_addr = parse_node_addr(&own_addrs.raft);
-    let http_api_addr = parse_node_addr(&own_addrs.http);
+    let node_addr = parse_node_addr(&own_addrs.raft_addr());
+    let http_api_addr = parse_node_addr(&own_addrs.http_addr());
 
     let socket = match udp::node_socket(node_addr).await {
         Ok(socket) => socket,
@@ -51,7 +51,7 @@ async fn main() -> ExitCode {
     info!("list of nodes: {:?}", cfg.nodes);
     let peers: Vec<Peer> = cfg
         .peers()
-        .map(|(id, addrs)| Peer::new(id, &addrs.raft))
+        .map(|(id, addrs)| Peer::new(id, &addrs.raft_addr()))
         .collect();
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
     let transport = udp::transport::<KvCommand>(socket, peers);
@@ -100,7 +100,7 @@ async fn main() -> ExitCode {
     let http_addrs: HashMap<NodeId, String> = cfg
         .nodes
         .iter()
-        .map(|(id, addrs)| (NodeId::from(id.as_str()), addrs.http.clone()))
+        .map(|(id, addrs)| (NodeId::from(id.as_str()), addrs.http_addr()))
         .collect();
     let http = async {
         info!("starting api on {}", http_api_addr);

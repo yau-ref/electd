@@ -11,13 +11,16 @@ id = "node0"
 # raft - udp address for messages between nodes
 # http - client api
 [nodes.node0]
-raft = "127.0.0.1:8080"
-http = "127.0.0.1:8888"
+addr = "127.0.0.1"
+raft = 8080
+http = 8888
 
 [nodes.node1]
-raft = "127.0.0.1:8081"
-http = "127.0.0.1:8889"
+addr = "127.0.0.1"
+raft = 8081
+http = 8889
 
 [nodes.node2]
-raft = "127.0.0.1:8082"
-http = "127.0.0.1:8890"
+addr = "127.0.0.1"
+raft = 8082
+http = 8890

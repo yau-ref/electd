@@ -20,8 +20,19 @@ pub enum StmBackend {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct NodeAddrs {
-    pub raft: String,
-    pub http: String,
+    pub addr: String,
+    pub raft: u16,
+    pub http: u16,
+}
+
+impl NodeAddrs {
+    pub fn raft_addr(&self) -> String {
+        format!("{}:{}", self.addr, self.raft)
+    }
+
+    pub fn http_addr(&self) -> String {
+        format!("{}:{}", self.addr, self.http)
+    }
 }
 
 #[derive(Debug, Deserialize)]

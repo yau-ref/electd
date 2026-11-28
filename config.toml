@@ -3,9 +3,24 @@ data_dir = "data"
 log_storage = "rocksdb"
 # "rocks" or "log"
 stm_backend = "rocks"
-http_api_port = 8888
 id = "node0"
 # election_timeout_min_ms = 5000
 # election_timeout_max_ms = 6000
 # heartbeat_ms = 3000
-nodes = { node0 = "127.0.0.1:8080", node1 = "127.0.0.1:8081", node2 = "127.0.0.1:8082" }
+
+# raft - udp address for messages between nodes
+# http - client api
+[nodes.node0]
+addr = "127.0.0.1"
+raft = 18620
+http = 8080
+
+[nodes.node1]
+addr = "127.0.0.1"
+raft = 18621
+http = 8081
+
+[nodes.node2]
+addr = "127.0.0.1"
+raft = 18622
+http = 8082

@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -34,22 +34,25 @@ async fn main() -> ExitCode {
         .try_deserialize()
         .expect("failed to parse config file");
 
-    let own_addr = parse_node_addr(
-        cfg.nodes
-            .get(&cfg.id)
-            .expect("node id should be in the list of nodes"),
-    );
-    let http_addr = SocketAddr::new(own_addr.ip(), cfg.http_api_port);
+    let own_addrs = cfg
+        .nodes
+        .get(&cfg.id)
+        .expect("node id should be in the list of nodes");
+    let node_addr = parse_node_addr(&own_addrs.raft_addr());
+    let http_api_addr = parse_node_addr(&own_addrs.http_addr());
 
-    let socket = match udp::node_socket(own_addr).await {
+    let socket = match udp::node_socket(node_addr).await {
         Ok(socket) => socket,
         Err(err) => {
-            error!("failed to bind to {}: {}", own_addr, err);
+            error!("failed to bind to {}: {}", node_addr, err);
             return ExitCode::FAILURE;
         }
     };
     info!("list of nodes: {:?}", cfg.nodes);
-    let peers: Vec<Peer> = cfg.peers().map(|(id, addr)| Peer::new(id, addr)).collect();
+    let peers: Vec<Peer> = cfg
+        .peers()
+        .map(|(id, addrs)| Peer::new(id, &addrs.raft_addr()))
+        .collect();
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
     let transport = udp::transport::<KvCommand>(socket, peers);
 
@@ -80,18 +83,34 @@ async fn main() -> ExitCode {
         }
     };
     info!("raft timeouts: {:?}", timeouts);
-    let node = Node::new(own_id, peer_ids, storage, transport, committed, timeouts);
+    let node = Node::new(
+        own_id.clone(),
+        peer_ids,
+        storage,
+        transport,
+        committed,
+        timeouts,
+    );
     let node_shutdown = node.cancellation_token();
 
     tokio::spawn(handle_signals(node_shutdown.clone()));
 
     let commands = node.commands();
+    let leader = node.leader();
+    let http_addrs: HashMap<NodeId, String> = cfg
+        .nodes
+        .iter()
+        .map(|(id, addrs)| (NodeId::from(id.as_str()), addrs.http_addr()))
+        .collect();
     let http = async {
-        info!("starting api on {}", http_addr);
+        info!("starting api on {}", http_api_addr);
         let result = start_http_api(
-            http_addr,
+            http_api_addr,
             commands,
             kv_reader,
+            leader,
+            own_id,
+            http_addrs,
             node_shutdown.clone().cancelled_owned(),
         )
         .await;

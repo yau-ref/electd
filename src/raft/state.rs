@@ -28,6 +28,14 @@ impl NodeRaftState {
             },
         }
     }
+
+    pub(super) fn leader_id(&self, own_id: &NodeId) -> Option<NodeId> {
+        match self {
+            NodeRaftState::Leader(_) => Some(own_id.clone()),
+            NodeRaftState::Follower(Follower { leader_id, .. }) => leader_id.clone(),
+            NodeRaftState::Candidate(_) => None,
+        }
+    }
 }
 
 impl Display for NodeRaftState {

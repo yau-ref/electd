@@ -18,15 +18,31 @@ pub enum StmBackend {
     Log,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NodeAddrs {
+    pub addr: String,
+    pub raft: u16,
+    pub http: u16,
+}
+
+impl NodeAddrs {
+    pub fn raft_addr(&self) -> String {
+        format!("{}:{}", self.addr, self.raft)
+    }
+
+    pub fn http_addr(&self) -> String {
+        format!("{}:{}", self.addr, self.http)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ElectdConfig {
     // each node keeps its data in `<data_dir>/<id>`
     pub data_dir: String,
     pub log_storage: LogStorageKind,
     pub stm_backend: StmBackend,
-    pub http_api_port: u16,
     pub id: String,
-    pub nodes: HashMap<String, String>,
+    pub nodes: HashMap<String, NodeAddrs>,
     // todo: remove defauls and add them to config as comments
     // the election timeout is picked at random between min and max
     #[serde(default = "default_election_timeout_min_ms")]
@@ -50,7 +66,7 @@ fn default_heartbeat_ms() -> u64 {
 }
 
 impl ElectdConfig {
-    pub fn peers(&self) -> impl Iterator<Item = (&String, &String)> {
+    pub fn peers(&self) -> impl Iterator<Item = (&String, &NodeAddrs)> {
         self.nodes
             .iter()
             .filter(|(node_id, _)| **node_id != self.id)

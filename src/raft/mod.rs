@@ -16,7 +16,7 @@ use log_storage::{LogStorage, LogStorageError};
 use state::NodeRaftState;
 use std::ops::RangeInclusive;
 use std::time::Instant;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, interval};
 use tokio_util::sync::CancellationToken;
 use types::{Event, PersistentState};
@@ -96,6 +96,7 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     log_storage: S,
     node_output: mpsc::Sender<NodeOutput<C>>,
     committed: mpsc::Sender<Vec<C>>,
+    leader: watch::Sender<Option<NodeId>>,
 }
 
 pub struct PeerChannels<C> {
@@ -159,6 +160,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let commands = commands.map(Event::Command);
         let inbox = inbox.map(Event::Msg);
         let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
+        // dropping receiver because will use subscribe() on sender
+        let (leader, _) = watch::channel(None);
         Raft {
             peers,
             log_storage,
@@ -167,7 +170,12 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             events,
             node_output,
             committed,
+            leader,
         }
+    }
+
+    pub fn leader_watch(&self) -> watch::Receiver<Option<NodeId>> {
+        self.leader.subscribe()
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), RaftError> {
@@ -187,7 +195,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
             Self::send_output(&self.node_output, &self.committed, output).await?;
-            state = new_state
+            state = new_state;
+            self.leader.send_replace(state.leader_id(&self.own_id));
         }
 
         info!("raft stopped in state {}", state);

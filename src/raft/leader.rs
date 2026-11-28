@@ -18,10 +18,12 @@ pub(super) struct Leader {
 }
 
 impl Leader {
-    pub(super) fn new(term: Term, peers: &[NodeId]) -> Self {
+    pub(super) fn new(term: Term, peers: &[NodeId], log_len: LogIndex) -> Self {
         Leader {
             term,
-            sent_length: peers.iter().map(|peer| (peer.clone(), 0)).collect(),
+            // like nextIndex in the Raft paper: first assume every peer has the whole log.
+            // A peer that does not have it rejects, and the leader steps back
+            sent_length: peers.iter().map(|peer| (peer.clone(), log_len)).collect(),
         }
     }
 
@@ -212,8 +214,8 @@ mod tests {
         let term = 0;
         let (mut raft, _, _) = test_raft(2);
         let (new_state, out) =
-            Leader::new(term, &raft.peers).act(&mut raft, Event::Tick, Instant::now())?;
-        let expected_state = NodeRaftState::Leader(Leader::new(term, &raft.peers));
+            Leader::new(term, &raft.peers, 0).act(&mut raft, Event::Tick, Instant::now())?;
+        let expected_state = NodeRaftState::Leader(Leader::new(term, &raft.peers, 0));
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
@@ -245,7 +247,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
         // node1 has the first entry, node2 still has nothing
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -288,7 +290,7 @@ mod tests {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -335,7 +337,7 @@ mod tests {
 
         // node1 rejects: its log_length says nothing about matching entries,
         // so it must not count towards a commit
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -383,7 +385,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
         // node1 has both entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -435,7 +437,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
         // node1 accepted 2 entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -486,7 +488,7 @@ mod tests {
 
         // a late reply to a request this node sent as leader of term 1:
         // it was checked against the log as it was back then
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -519,7 +521,7 @@ mod tests {
 
         // a node that is not in the config, and a packet that claims to be from this node.
         // Before the fix, they got their own entries: with the leader that is 3 of 5
-        let mut leader = Leader::new(term, &raft.peers);
+        let mut leader = Leader::new(term, &raft.peers, 0);
         for sender in ["node9", "node0"] {
             let (new_state, out) = leader.act(
                 &mut raft,
@@ -543,7 +545,7 @@ mod tests {
         // only the peers from the config are tracked
         assert_eq!(
             leader.sent_length,
-            Leader::new(term, &raft.peers).sent_length
+            Leader::new(term, &raft.peers, 0).sent_length
         );
         Ok(())
     }
@@ -557,7 +559,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "b", "2"))?;
 
         // leader + node1 have all 3 entries: that is a majority of 3 nodes
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -606,12 +608,43 @@ mod tests {
     }
 
     #[test]
+    fn leader_does_not_commit_without_majority_of_acks() -> Result<(), LogStorageError> {
+        let term = 2;
+        // 5 nodes: a majority is 3
+        let (mut raft, _, _) = test_raft(4);
+        raft.log_storage.append(set_entry(1, "x", "1"))?;
+        raft.log_storage.append(noop_entry(term))?;
+
+        // a new leader, created the same way as in Candidate::on_elected.
+        // Only node1 confirms it has the whole log, node2..node4 never reply
+        let (_, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendResponse {
+                sender: "node1".into(),
+                term,
+                accepted: true,
+                log_length: 2,
+            }),
+            Instant::now(),
+        )?;
+
+        // the leader and node1 are 2 of 5 nodes, that is not a majority
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
+        assert_eq!(raft.log_storage.committed(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn new_leader_starts_with_zero_sent_length() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
 
         // the leader of this term learns that node1 has 3 entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -624,7 +657,7 @@ mod tests {
         assert_eq!(expect_leader(new_state).sent_length.get("node1"), Some(&3));
 
         // a leader of a later term does not keep that value
-        let next_leader = Leader::new(term + 1, &raft.peers);
+        let next_leader = Leader::new(term + 1, &raft.peers, 0);
         assert_eq!(next_leader.sent_length.len(), raft.peers.len());
         assert!(next_leader.sent_length.values().all(|&len| len == 0));
         Ok(())
@@ -636,7 +669,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
@@ -680,7 +713,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -707,7 +740,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, 0).act(
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),

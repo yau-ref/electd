@@ -121,7 +121,7 @@ impl Candidate {
             payload: Payload::Noop,
         })?;
         Ok((
-            NodeRaftState::Leader(Leader::new(self.term, &raft.peers)),
+            NodeRaftState::Leader(Leader::new(self.term, &raft.peers, raft.log_storage.len())),
             StepOutput::default(),
         ))
     }
@@ -165,7 +165,7 @@ mod tests {
 
         assert_eq!(
             new_state,
-            NodeRaftState::Leader(Leader::new(term, &raft.peers))
+            NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
         );
         assert_eq!(raft.log_storage.entries(0)?, vec![noop_entry(term)]);
         // the no-op is sent on the next tick, not right away
@@ -184,7 +184,7 @@ mod tests {
 
         assert_eq!(
             new_state,
-            NodeRaftState::Leader(Leader::new(term, &raft.peers))
+            NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
         );
         // the new leader appended a no-op entry
         assert_eq!(raft.log_storage.len(), 1);
@@ -231,7 +231,7 @@ mod tests {
         let (new_state, _) = candidate.act(&mut raft, granted_vote("node3", term), now)?;
         assert_eq!(
             new_state,
-            NodeRaftState::Leader(Leader::new(term, &raft.peers))
+            NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
         );
         Ok(())
     }
@@ -327,7 +327,7 @@ mod tests {
         let (new_state, _) = candidate.act(&mut raft, granted_vote("node2", term), now)?;
         assert_eq!(
             new_state,
-            NodeRaftState::Leader(Leader::new(term, &raft.peers))
+            NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
         );
         Ok(())
     }

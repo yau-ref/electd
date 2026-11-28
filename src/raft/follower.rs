@@ -172,11 +172,13 @@ impl Follower {
 
         let accepted = sender_term == state.term && log_ok;
 
+        // if accepted this part of followers log matches leaders log
+        let matched_len = log_prefix_len + log_entries.len() as u64;
+
         let committed = if accepted {
-            let new_entries_len = log_entries.len() as u64;
             state.append_entries(raft, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
-            let commit_to = commit_len.min(log_prefix_len + new_entries_len);
+            let commit_to = commit_len.min(matched_len);
             let committed = raft.log_storage.commit(commit_to)?;
             if !committed.is_empty() {
                 info!(
@@ -195,6 +197,11 @@ impl Follower {
             vec![]
         };
 
+        let log_length = if accepted {
+            matched_len
+        } else {
+            raft.log_storage.len()
+        };
         let response = NodeOutput::One((
             sender,
             RaftMsg::AppendResponse {
@@ -202,7 +209,7 @@ impl Follower {
                 term: state.term,
                 accepted,
                 sender: raft.own_id.clone(),
-                log_length: raft.log_storage.len(),
+                log_length,
             },
         ));
 
@@ -574,6 +581,52 @@ mod tests {
                     sender,
                     log_length: 3,
                 }))] if &**recipient == "node1" && &**sender == "node0"
+            ),
+            "unexpected output: {:?}",
+            out
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn follower_acks_only_entries_checked_against_leader_log() -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(1);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        raft.log_storage.append(set_entry(1, "b", "2"))?;
+        let now = Instant::now();
+
+        // a heartbeat that only checks the first entry
+        let (_, out) = Follower {
+            term: 1,
+            last_heartbeat: now,
+            leader_id: Some("node1".into()),
+            voted_for: None,
+        }
+        .act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 1,
+                log_prefix_term: 1,
+                commit_len: 0,
+                log_entries: vec![],
+            })),
+            now,
+        )?;
+
+        // the follower keeps its 3 entries, but acks only the 1 the leader checked
+        assert_eq!(raft.log_storage.len(), 3);
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::One((recipient, RaftMsg::AppendResponse {
+                    term: 1,
+                    accepted: true,
+                    log_length: 1,
+                    ..
+                }))] if &**recipient == "node1"
             ),
             "unexpected output: {:?}",
             out

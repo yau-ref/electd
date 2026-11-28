@@ -2,7 +2,7 @@ use std::io;
 
 use futures::{FutureExt, StreamExt};
 use log::info;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
@@ -22,6 +22,7 @@ pub struct Node<C: Command> {
     recv_loop: TransportTask,
     send_loop: TransportTask,
     commands: mpsc::Sender<C>,
+    leader: watch::Receiver<Option<NodeId>>,
     shutdown: CancellationToken,
 }
 
@@ -52,12 +53,14 @@ impl<C: Command> Node<C> {
             storage,
             timeouts,
         );
+        let leader = raft.leader_watch();
 
         Node {
             raft,
             recv_loop,
             send_loop,
             commands,
+            leader,
             shutdown,
         }
     }
@@ -69,6 +72,10 @@ impl<C: Command> Node<C> {
 
     pub fn commands(&self) -> mpsc::Sender<C> {
         self.commands.clone()
+    }
+
+    pub fn leader(&self) -> watch::Receiver<Option<NodeId>> {
+        self.leader.clone()
     }
 
     pub async fn run(self) -> Result<(), NodeError> {

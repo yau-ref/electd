@@ -51,7 +51,7 @@ impl Follower {
             Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(raft, req, now),
             Event::Msg(_) => Ok((NodeRaftState::Follower(self), StepOutput::default())),
             Event::Command(cmd) => {
-                info!("Received cmd {:?}", cmd);
+                info!("{} | Received cmd {:?}", self, cmd);
                 Ok((NodeRaftState::Follower(self), StepOutput::default()))
             }
         }
@@ -65,8 +65,8 @@ impl Follower {
         if now - self.last_heartbeat > raft.timeouts.election {
             let new_term = self.term + 1;
             info!(
-                "No leader for too long, starting election, term = {}",
-                new_term
+                "{} | No leader for too long, starting election, term = {}",
+                self, new_term
             );
             let log_length = raft.log_storage.len();
             let log_term = raft.log_storage.prefix_term(log_length)?.unwrap_or(0);
@@ -153,7 +153,10 @@ impl Follower {
 
         let mut state = self;
         if sender_term > state.term {
-            info!("Got new leader = {:?}, term = {}", sender, sender_term);
+            info!(
+                "{} | Got new leader = {:?}, term = {}",
+                state, sender, sender_term
+            );
             state.term = sender_term;
             state.voted_for = None;
         }
@@ -171,13 +174,14 @@ impl Follower {
 
         let committed = if accepted {
             let new_entries_len = log_entries.len() as u64;
-            Self::append_entries(raft, log_prefix_len, log_entries)?;
+            state.append_entries(raft, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(log_prefix_len + new_entries_len);
             let committed = raft.log_storage.commit(commit_to)?;
             if !committed.is_empty() {
                 info!(
-                    "Committed {} entries, committed length = {}",
+                    "{} | Committed {} entries, committed length = {}",
+                    state,
                     committed.len(),
                     raft.log_storage.committed()
                 );
@@ -187,7 +191,7 @@ impl Follower {
                 .filter_map(|entry| entry.payload.into_command())
                 .collect()
         } else {
-            info!("Rejecting append!");
+            info!("{} | Rejecting append!", state);
             vec![]
         };
 
@@ -216,6 +220,7 @@ impl Follower {
     }
 
     fn append_entries<C: Command, S: LogStorage<C>>(
+        &self,
         raft: &mut Raft<C, S>,
         log_prefix_len: u64,
         log_entries: Vec<Entry<C>>,
@@ -229,7 +234,10 @@ impl Follower {
             let last_common = log_len.min(log_prefix_len + suffix_len) - 1;
             let sent_term = log_entries[(last_common - log_prefix_len) as usize].term;
             if raft.log_storage.term(last_common)? != Some(sent_term) {
-                info!("truncating log of len {} to {}", log_len, log_prefix_len);
+                info!(
+                    "{} | truncating log of len {} to {}",
+                    self, log_len, log_prefix_len
+                );
                 raft.log_storage.truncate(log_prefix_len)?;
             }
         }

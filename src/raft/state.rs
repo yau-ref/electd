@@ -38,12 +38,36 @@ impl NodeRaftState {
     }
 }
 
+// ANSI escape codes for colored terminal output
+const RESET: &str = "\x1b[0m";
+const RED: &str = "\x1b[31m";
+const GREEN: &str = "\x1b[32m";
+const BLUE: &str = "\x1b[34m";
+
+impl Display for Leader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{GREEN}LEADER#{}{RESET}", self.term)
+    }
+}
+
+impl Display for Candidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{RED}CANDIDATE#{}{RESET}", self.term)
+    }
+}
+
+impl Display for Follower {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{BLUE}FOLLOWER#{}{RESET}", self.term)
+    }
+}
+
 impl Display for NodeRaftState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NodeRaftState::Leader(Leader { term, .. }) => write!(f, "LEADER#{}", term),
-            NodeRaftState::Candidate(Candidate { term, .. }) => write!(f, "CANDIDATE#{}", term),
-            NodeRaftState::Follower(Follower { term, .. }) => write!(f, "FOLLOWER#{}", term),
+            NodeRaftState::Leader(leader) => write!(f, "{}", leader),
+            NodeRaftState::Candidate(candidate) => write!(f, "{}", candidate),
+            NodeRaftState::Follower(follower) => write!(f, "{}", follower),
         }
     }
 }

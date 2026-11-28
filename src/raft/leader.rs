@@ -15,13 +15,18 @@ use super::{
 pub(super) struct Leader {
     pub(super) term: Term,
     pub(super) sent_length: HashMap<NodeId, LogIndex>,
+    pub(super) acked_length: HashMap<NodeId, LogIndex>,
 }
 
 impl Leader {
-    pub(super) fn new(term: Term, peers: &[NodeId]) -> Self {
+    pub(super) fn new(term: Term, peers: &[NodeId], log_len: LogIndex) -> Self {
         Leader {
             term,
-            sent_length: peers.iter().map(|peer| (peer.clone(), 0)).collect(),
+            // like nextIndex in the Raft paper: first assume every peer has the whole log.
+            // A peer that does not have it rejects, and the leader steps back
+            sent_length: peers.iter().map(|peer| (peer.clone(), log_len)).collect(),
+            // nothing is confirmed yet
+            acked_length: peers.iter().map(|peer| (peer.clone(), 0)).collect(),
         }
     }
 
@@ -77,6 +82,10 @@ impl Leader {
                     ));
                 }
                 *sent_log_length = log_length;
+                if let Some(acked) = self.acked_length.get_mut(&sender) {
+                    // a late reply to an older request must not lower it
+                    *acked = (*acked).max(log_length);
+                }
                 let committed = self.commit_log(raft)?;
                 Ok((
                     NodeRaftState::Leader(self),
@@ -146,7 +155,7 @@ impl Leader {
         &self,
         raft: &mut Raft<C, S>,
     ) -> Result<Vec<C>, LogStorageError> {
-        let mut lengths: Vec<_> = self.sent_length.values().copied().collect();
+        let mut lengths: Vec<_> = self.acked_length.values().copied().collect();
         lengths.push(raft.log_storage.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
 
@@ -209,26 +218,35 @@ mod tests {
 
     #[test]
     fn leader_on_tick_sends_heartbeat() -> Result<(), LogStorageError> {
-        let term = 0;
+        let term = 2;
         let (mut raft, _, _) = test_raft(2);
-        let (new_state, out) =
-            Leader::new(term, &raft.peers).act(&mut raft, Event::Tick, Instant::now())?;
-        let expected_state = NodeRaftState::Leader(Leader::new(term, &raft.peers));
+        // an old entry, and the no-op this leader appended when it was elected
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        raft.log_storage.append(noop_entry(term))?;
+
+        let leader = Leader::new(term, &raft.peers, raft.log_storage.len());
+        let (new_state, out) = leader.act(&mut raft, Event::Tick, Instant::now())?;
+        let expected_state =
+            NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()));
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
         assert!(out.committed.is_empty());
-        // a new leader has the same sent_length (0) for all peers,
-        // so it sends one heartbeat to all of them
+        // a new leader has the same sent_length (its log length) for all peers,
+        // so it sends one heartbeat to all of them, without the log
         assert!(
             matches!(
                 out.msgs.as_slice(),
                 [NodeOutput::All(RaftMsg::AppendRequest(AppendRequest {
                     leader_id,
                     term: message_term,
-                    log_prefix_len: 0,
+                    log_prefix_len: 2,
+                    log_prefix_term: 2,
+                    log_entries,
                     ..
-                }))] if &**leader_id == "node0" && *message_term == term
+                }))] if &**leader_id == "node0"
+                    && *message_term == term
+                    && log_entries.is_empty()
             ),
             "unexpected msgs: {:?}",
             out.msgs
@@ -244,13 +262,14 @@ mod tests {
         raft.log_storage.append(noop_entry(term))?;
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
-        // node1 has the first entry, node2 still has nothing
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        // node1 has only the first entry and rejects the first heartbeat,
+        // node2 has not replied yet
+        let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
-                accepted: true,
+                accepted: false,
                 log_length: 1,
             }),
             Instant::now(),
@@ -276,10 +295,10 @@ mod tests {
         assert_eq!(to_node1.log_prefix_len, 1);
         assert_eq!(to_node1.log_entries.len(), 1);
 
-        // node2 gets the whole log
+        // node2 gets a heartbeat at the end of the log, not the whole log
         let to_node2 = request_to("node2".into()).expect("no AppendRequest for node2");
-        assert_eq!(to_node2.log_prefix_len, 0);
-        assert_eq!(to_node2.log_entries.len(), 2);
+        assert_eq!(to_node2.log_prefix_len, 2);
+        assert!(to_node2.log_entries.is_empty());
         Ok(())
     }
 
@@ -288,7 +307,7 @@ mod tests {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -335,7 +354,7 @@ mod tests {
 
         // node1 rejects: its log_length says nothing about matching entries,
         // so it must not count towards a commit
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -370,8 +389,10 @@ mod tests {
         );
         assert_eq!(raft.log_storage.committed(), 0);
 
+        // the leader steps back for node1, but node1 has confirmed nothing
         let leader = expect_leader(new_state);
-        assert_eq!(leader.sent_length.get("node1"), Some(&0));
+        assert_eq!(leader.sent_length.get("node1"), Some(&1));
+        assert_eq!(leader.acked_length.get("node1"), Some(&0));
         Ok(())
     }
 
@@ -383,7 +404,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
         // node1 has both entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -435,7 +456,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "a", "1"))?;
 
         // node1 accepted 2 entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -486,7 +507,7 @@ mod tests {
 
         // a late reply to a request this node sent as leader of term 1:
         // it was checked against the log as it was back then
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -503,9 +524,11 @@ mod tests {
         );
         assert_eq!(raft.log_storage.committed(), 0);
 
-        let leader = expect_leader(new_state);
-        assert_eq!(leader.term, term);
-        assert_eq!(leader.sent_length.get("node1"), Some(&0));
+        // the reply is ignored: the leader has not changed
+        assert_eq!(
+            expect_leader(new_state),
+            Leader::new(term, &raft.peers, raft.log_storage.len())
+        );
         Ok(())
     }
 
@@ -519,7 +542,7 @@ mod tests {
 
         // a node that is not in the config, and a packet that claims to be from this node.
         // Before the fix, they got their own entries: with the leader that is 3 of 5
-        let mut leader = Leader::new(term, &raft.peers);
+        let mut leader = Leader::new(term, &raft.peers, raft.log_storage.len());
         for sender in ["node9", "node0"] {
             let (new_state, out) = leader.act(
                 &mut raft,
@@ -540,10 +563,10 @@ mod tests {
         }
 
         assert_eq!(raft.log_storage.committed(), 0);
-        // only the peers from the config are tracked
+        // only the peers from the config are tracked, and nothing changed for them
         assert_eq!(
-            leader.sent_length,
-            Leader::new(term, &raft.peers).sent_length
+            leader,
+            Leader::new(term, &raft.peers, raft.log_storage.len())
         );
         Ok(())
     }
@@ -557,7 +580,7 @@ mod tests {
         raft.log_storage.append(set_entry(term, "b", "2"))?;
 
         // leader + node1 have all 3 entries: that is a majority of 3 nodes
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -606,27 +629,78 @@ mod tests {
     }
 
     #[test]
-    fn new_leader_starts_with_zero_sent_length() -> Result<(), LogStorageError> {
-        let term = 1;
-        let (mut raft, _, _) = test_raft(2);
+    fn leader_does_not_commit_without_majority_of_acks() -> Result<(), LogStorageError> {
+        let term = 2;
+        // 5 nodes: a majority is 3
+        let (mut raft, _, _) = test_raft(4);
+        raft.log_storage.append(set_entry(1, "x", "1"))?;
+        raft.log_storage.append(noop_entry(term))?;
 
-        // the leader of this term learns that node1 has 3 entries
-        let (new_state, _) = Leader::new(term, &raft.peers).act(
+        // a new leader, created the same way as in Candidate::on_elected.
+        // Only node1 confirms it has the whole log, node2..node4 never reply
+        let (_, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
                 accepted: true,
-                log_length: 3,
+                log_length: 2,
             }),
             Instant::now(),
         )?;
-        assert_eq!(expect_leader(new_state).sent_length.get("node1"), Some(&3));
 
-        // a leader of a later term does not keep that value
-        let next_leader = Leader::new(term + 1, &raft.peers);
-        assert_eq!(next_leader.sent_length.len(), raft.peers.len());
-        assert!(next_leader.sent_length.values().all(|&len| len == 0));
+        // the leader and node1 are 2 of 5 nodes, that is not a majority
+        assert!(
+            out.committed.is_empty(),
+            "unexpected committed: {:?}",
+            out.committed
+        );
+        assert_eq!(raft.log_storage.committed(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn leader_keeps_acked_length_on_late_append_response() -> Result<(), LogStorageError> {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        let mut leader = Leader::new(term, &raft.peers, raft.log_storage.len());
+
+        // node1 confirms 3 entries, then a late reply to an older request arrives
+        for log_length in [3, 1] {
+            let (new_state, _) = leader.act(
+                &mut raft,
+                Event::Msg(RaftMsg::AppendResponse {
+                    sender: "node1".into(),
+                    term,
+                    accepted: true,
+                    log_length,
+                }),
+                Instant::now(),
+            )?;
+            leader = expect_leader(new_state);
+        }
+
+        // what node1 confirmed does not go back
+        assert_eq!(leader.acked_length.get("node1"), Some(&3));
+        // what to send next follows the last reply
+        assert_eq!(leader.sent_length.get("node1"), Some(&1));
+        Ok(())
+    }
+
+    #[test]
+    fn new_leader_starts_sent_length_at_its_log_length() -> Result<(), LogStorageError> {
+        let term = 1;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(term))?;
+        raft.log_storage.append(set_entry(term, "a", "1"))?;
+
+        let leader = Leader::new(term, &raft.peers, raft.log_storage.len());
+        // the first guess: every peer has the whole log
+        assert_eq!(leader.sent_length.len(), raft.peers.len());
+        assert!(leader.sent_length.values().all(|&len| len == 2));
+        // but no peer has confirmed anything yet
+        assert_eq!(leader.acked_length.len(), raft.peers.len());
+        assert!(leader.acked_length.values().all(|&len| len == 0));
         Ok(())
     }
 
@@ -636,7 +710,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
@@ -680,7 +754,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
@@ -707,7 +781,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
-        let (new_state, out) = Leader::new(term, &raft.peers).act(
+        let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
             &mut raft,
             Event::Msg(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),

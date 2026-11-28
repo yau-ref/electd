@@ -86,12 +86,14 @@ async fn main() -> ExitCode {
     tokio::spawn(handle_signals(node_shutdown.clone()));
 
     let commands = node.commands();
+    let leader = node.leader();
     let http = async {
         info!("starting api on {}", http_addr);
         let result = start_http_api(
             http_addr,
             commands,
             kv_reader,
+            leader,
             node_shutdown.clone().cancelled_owned(),
         )
         .await;

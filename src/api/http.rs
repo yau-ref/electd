@@ -8,15 +8,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use log::error;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::kv::KvCommand;
+use crate::raft::NodeId;
 use crate::stm::{RocksDbKvReader, StmError};
 
 struct Context {
     commands: mpsc::Sender<KvCommand>,
     // None when the state machine cannot be read (stm_backend = "log")
     reader: Option<RocksDbKvReader>,
+    leader: watch::Receiver<Option<NodeId>>,
 }
 
 /// PUT body and GET response for one key
@@ -25,16 +27,27 @@ struct ValueBody {
     value: String,
 }
 
+#[derive(Serialize)]
+struct LeaderBody {
+    leader_id: Option<NodeId>,
+}
+
 pub async fn start_http_api(
     addr: SocketAddr,
     commands: mpsc::Sender<KvCommand>,
     reader: Option<RocksDbKvReader>,
+    leader: watch::Receiver<Option<NodeId>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
-    let state = Arc::new(Context { commands, reader });
+    let state = Arc::new(Context {
+        commands,
+        reader,
+        leader,
+    });
 
     let router = axum::Router::new()
         .route("/status", get(status))
+        .route("/leader", get(get_leader))
         .route("/kv", get(get_all))
         .route(
             "/kv/{key}",
@@ -115,6 +128,11 @@ impl IntoResponse for ReadError {
             }
         }
     }
+}
+
+async fn get_leader(State(ctx): State<Arc<Context>>) -> Json<LeaderBody> {
+    let leader_id = ctx.leader.borrow().clone();
+    Json(LeaderBody { leader_id })
 }
 
 async fn status() -> &'static str {

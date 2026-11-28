@@ -23,4 +23,4 @@ http = 8081
 [nodes.node2]
 addr = "127.0.0.1"
 raft = 18622
-http = 8081
+http = 8082

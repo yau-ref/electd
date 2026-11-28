@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Json, Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use log::error;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,8 @@ struct Context {
     // None when the state machine cannot be read (stm_backend = "log")
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
+    own_id: NodeId,
+    nodes: HashMap<NodeId, String>,
 }
 
 /// PUT body and GET response for one key
@@ -37,12 +39,16 @@ pub async fn start_http_api(
     commands: mpsc::Sender<KvCommand>,
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
+    own_id: NodeId,
+    nodes: HashMap<NodeId, String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), std::io::Error> {
     let state = Arc::new(Context {
         commands,
         reader,
         leader,
+        own_id,
+        nodes,
     });
 
     let router = axum::Router::new()
@@ -62,25 +68,42 @@ pub async fn start_http_api(
 
 async fn set_value(
     State(ctx): State<Arc<Context>>,
+    uri: Uri,
     Path(key): Path<String>,
     Json(body): Json<ValueBody>,
-) -> StatusCode {
+) -> Response {
     let cmd = KvCommand::Set {
         key,
         value: body.value,
     };
-    submit(&ctx, cmd).await
+    submit(&ctx, &uri, cmd).await
 }
 
-async fn delete_value(State(ctx): State<Arc<Context>>, Path(key): Path<String>) -> StatusCode {
-    submit(&ctx, KvCommand::Delete { key }).await
+async fn delete_value(
+    State(ctx): State<Arc<Context>>,
+    uri: Uri,
+    Path(key): Path<String>,
+) -> Response {
+    submit(&ctx, &uri, KvCommand::Delete { key }).await
 }
 
-async fn submit(ctx: &Context, cmd: KvCommand) -> StatusCode {
-    match ctx.commands.send(cmd).await {
-        Ok(()) => StatusCode::ACCEPTED,
-        // the receiver is gone, the node is stopping
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+async fn submit(ctx: &Context, uri: &Uri, cmd: KvCommand) -> Response {
+    let leader = ctx.leader.borrow().clone();
+    match leader {
+        None => (StatusCode::SERVICE_UNAVAILABLE, "no leader yet").into_response(),
+        Some(leader) if leader != ctx.own_id => {
+            let Some(addr) = ctx.nodes.get(&leader) else {
+                error!("no http address for leader {}", leader);
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let path = uri.path_and_query().map_or("/", |path| path.as_str());
+            let location = format!("http://{}{}", addr, path);
+            Redirect::temporary(&location).into_response()
+        }
+        Some(_) => match ctx.commands.send(cmd).await {
+            Ok(()) => StatusCode::ACCEPTED.into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
     }
 }
 

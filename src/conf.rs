@@ -27,6 +27,7 @@ pub struct ElectdConfig {
     pub http_api_port: u16,
     pub id: String,
     pub nodes: HashMap<String, String>,
+    // todo: remove defauls and add them to config as comments
     // the election timeout is picked at random between min and max
     #[serde(default = "default_election_timeout_min_ms")]
     pub election_timeout_min_ms: u64,

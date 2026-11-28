@@ -87,10 +87,6 @@ async fn main() -> ExitCode {
 
     let commands = node.commands();
     let http = async {
-        if cfg.id != "node0" {
-            // this is just for simplicity purposes
-            return Ok(());
-        }
         info!("starting api on {}", http_addr);
         let result = start_http_api(
             http_addr,

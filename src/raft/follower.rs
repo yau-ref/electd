@@ -62,7 +62,6 @@ impl Follower {
         raft: &Raft<C, S>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        info!("Current committed {}", raft.log_storage.committed());
         if now - self.last_heartbeat > raft.timeouts.election {
             let new_term = self.term + 1;
             info!(
@@ -175,8 +174,15 @@ impl Follower {
             Self::append_entries(raft, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(log_prefix_len + new_entries_len);
-            raft.log_storage
-                .commit(commit_to)?
+            let committed = raft.log_storage.commit(commit_to)?;
+            if !committed.is_empty() {
+                info!(
+                    "Committed {} entries, committed length = {}",
+                    committed.len(),
+                    raft.log_storage.committed()
+                );
+            }
+            committed
                 .into_iter()
                 .filter_map(|entry| entry.payload.into_command())
                 .collect()

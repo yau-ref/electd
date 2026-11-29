@@ -1,15 +1,28 @@
-data_dir = "data"
-# "mem" or "rocksdb"
-log_storage = "rocksdb"
-# "rocks" or "log"
-stm_backend = "rocks"
+# any top-level key can also be set with an ELECTD_ env var, e.g. ELECTD_ID=node1
+
+# id of this node, one of the [nodes.<id>] tables below
 id = "node0"
+
+# each node keeps its data in <data_dir>/<id>/
+data_dir = "data"
+
+# raft log storage: "rocksdb" or "mem"
+log_storage = "rocksdb"
+
+# todo: change it to rocksdb for cinsistency with log_storage
+# state machine: "rocks" or "log" (just prints committed commands)
+stm_backend = "rocks"
+
+# todo: instead of setting defaults in code lets set them in config and fail if not provided
+# election timeout in ms, picked at random between min and max, default: 150 and 300
 # election_timeout_min_ms = 5000
 # election_timeout_max_ms = 6000
+
+# how often the leader sends a heartbeat in ms, default: 50
 # heartbeat_ms = 3000
 
-# raft - udp address for messages between nodes
-# http - client api
+# all nodes of the cluster
+# addr: IP address, raft - port for messages between nodes, http - port of the HTTP API
 [nodes.node0]
 addr = "127.0.0.1"
 raft = 18620

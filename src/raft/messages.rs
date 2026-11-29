@@ -2,7 +2,8 @@ use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{Entry, LogIndex, NodeId, Term};
+use super::entry::Entry;
+use super::types::{LogIndex, NodeId, Term};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum RaftMsg<C> {

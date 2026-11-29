@@ -1,5 +1,6 @@
 mod candidate;
 mod context;
+mod entry;
 mod error;
 mod follower;
 mod leader;
@@ -11,10 +12,11 @@ mod test_utils;
 mod timeouts;
 mod types;
 
+pub use entry::{Entry, Payload};
 pub use error::{RaftError, TimeoutsError};
-pub use timeouts::Timeouts;
 pub use messages::{AppendRequest, RaftMsg};
-pub use types::{Command, Committed, Entry, LogIndex, NodeId, Payload, Term};
+pub use timeouts::Timeouts;
+pub use types::{Command, Committed, LogIndex, NodeId, Term};
 
 use context::Context;
 use follower::Follower;

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod cluster_tests;
 mod context;
 mod entry;
 mod error;

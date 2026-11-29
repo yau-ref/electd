@@ -1,5 +1,6 @@
 mod candidate;
 mod context;
+mod error;
 mod follower;
 mod leader;
 pub mod log_storage;
@@ -8,6 +9,7 @@ mod state;
 mod test_utils;
 mod types;
 
+pub use error::{RaftError, TimeoutsError};
 pub use types::{
     AppendRequest, Command, Committed, Entry, LogIndex, NodeId, Payload, RaftMsg, Term,
 };
@@ -65,30 +67,6 @@ impl Timeouts {
             election: Duration::from_millis(rand::random_range(election_ms)),
             heartbeat: Duration::from_millis(heartbeat_ms),
         })
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum TimeoutsError {
-    #[error("election timeout min ({min}ms) is greater than max ({max}ms)")]
-    EmptyElectionRange { min: u64, max: u64 },
-    #[error("heartbeat must be greater than 0")]
-    ZeroHeartbeat,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RaftError {
-    #[error("{0}")]
-    LogStorage(LogStorageError),
-    #[error("node output channel is closed")]
-    NodeOutputClosed,
-    #[error("state machine output channel is closed")]
-    StateMachineOutputClosed,
-}
-
-impl From<LogStorageError> for RaftError {
-    fn from(err: LogStorageError) -> Self {
-        RaftError::LogStorage(err)
     }
 }
 

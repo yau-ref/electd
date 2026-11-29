@@ -145,7 +145,7 @@ impl Leader {
             term: self.term,
             log_prefix_len,
             log_prefix_term: raft.log_storage.prefix_term(log_prefix_len)?.unwrap_or(0),
-            commit_len: raft.log_storage.committed(),
+            commit_len: raft.commit_len,
             log_entries: raft.log_storage.entries(log_prefix_len)?,
         }))
     }
@@ -165,12 +165,11 @@ impl Leader {
         // only commit entries from the current term.
         // entries from earlier terms get committed automatically
         // when (if) messages from current term get committed
-        if majority_len > raft.log_storage.committed()
+        if majority_len > raft.commit_len
             && raft.log_storage.prefix_term(majority_len)? == Some(self.term)
         {
             info!("{} | Comitting! {}", self, majority_len);
             let committed: Vec<C> = raft
-                .log_storage
                 .commit(majority_len)?
                 .into_iter()
                 .filter_map(|entry| entry.payload.into_command())
@@ -387,7 +386,7 @@ mod tests {
             "unexpected committed: {:?}",
             out.committed
         );
-        assert_eq!(raft.log_storage.committed(), 0);
+        assert_eq!(raft.commit_len, 0);
 
         // the leader steps back for node1, but node1 has confirmed nothing
         let leader = expect_leader(new_state);
@@ -522,7 +521,7 @@ mod tests {
             "unexpected committed: {:?}",
             out.committed
         );
-        assert_eq!(raft.log_storage.committed(), 0);
+        assert_eq!(raft.commit_len, 0);
 
         // the reply is ignored: the leader has not changed
         assert_eq!(
@@ -562,7 +561,7 @@ mod tests {
             leader = expect_leader(new_state);
         }
 
-        assert_eq!(raft.log_storage.committed(), 0);
+        assert_eq!(raft.commit_len, 0);
         // only the peers from the config are tracked, and nothing changed for them
         assert_eq!(
             leader,
@@ -604,7 +603,7 @@ mod tests {
         // the noop is committed too, but it is not in the output
         assert_eq!(out.committed, expected);
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(raft.commit_len, 3);
 
         // node2 catches up, but nothing new gets committed
         let (_, out) = expect_leader(new_state).act(
@@ -624,7 +623,7 @@ mod tests {
             "unexpected committed: {:?}",
             out.committed
         );
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(raft.commit_len, 3);
         Ok(())
     }
 
@@ -655,7 +654,7 @@ mod tests {
             "unexpected committed: {:?}",
             out.committed
         );
-        assert_eq!(raft.log_storage.committed(), 0);
+        assert_eq!(raft.commit_len, 0);
         Ok(())
     }
 

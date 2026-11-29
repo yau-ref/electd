@@ -5,7 +5,6 @@ use crate::raft::{Command, Entry, LogIndex, PersistentState, Term};
 
 pub struct MemLogStorage<C> {
     entries: Vec<Entry<C>>,
-    committed_length: LogIndex,
     persistent_state: PersistentState,
 }
 
@@ -13,7 +12,6 @@ impl<C> Default for MemLogStorage<C> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            committed_length: 0,
             persistent_state: PersistentState::default(),
         }
     }
@@ -22,13 +20,6 @@ impl<C> Default for MemLogStorage<C> {
 impl<C: Command> MemLogStorage<C> {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    // todo: return slice?
-    fn entries_range(&self, from_index: LogIndex, to_index: LogIndex) -> Vec<Entry<C>> {
-        let to = (to_index as usize).min(self.entries.len());
-        let from = (from_index as usize).min(to);
-        self.entries[from..to].to_vec()
     }
 }
 
@@ -58,22 +49,23 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
             .collect())
     }
 
+    // todo: return slice?
+    fn entries_range(
+        &self,
+        from_index: LogIndex,
+        to_index: LogIndex,
+    ) -> Result<Vec<Entry<C>>, LogStorageError> {
+        let to = (to_index as usize).min(self.entries.len());
+        let from = (from_index as usize).min(to);
+        Ok(self.entries[from..to].to_vec())
+    }
+
     fn len(&self) -> LogIndex {
         self.entries.len() as LogIndex
     }
 
     fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError> {
         Ok(self.entries.get(index as usize).map(|entry| entry.term))
-    }
-
-    fn commit(&mut self, length: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError> {
-        let old_committed = self.committed_length;
-        self.committed_length = old_committed.max(length);
-        Ok(self.entries_range(old_committed, self.committed_length))
-    }
-
-    fn committed(&self) -> LogIndex {
-        self.committed_length
     }
 
     fn persistent_state(&self) -> &PersistentState {

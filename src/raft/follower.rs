@@ -179,13 +179,13 @@ impl Follower {
             state.append_entries(raft, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(matched_len);
-            let committed = raft.log_storage.commit(commit_to)?;
+            let committed = raft.commit(commit_to)?;
             if !committed.is_empty() {
                 info!(
                     "{} | Committed {} entries, committed length = {}",
                     state,
                     committed.len(),
-                    raft.log_storage.committed()
+                    raft.commit_len
                 );
             }
             committed
@@ -751,7 +751,7 @@ mod tests {
         );
         // the noop is committed too, but it is not in the output
         assert_eq!(out.committed, expected);
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(raft.commit_len, 3);
 
         // same heartbeat again: nothing new is committed
         let NodeRaftState::Follower(follower) = new_state else {
@@ -865,6 +865,50 @@ mod tests {
             panic!("node should stay a follower");
         };
         assert_eq!(follower.leader_id, Some("node2".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn follower_outputs_new_entries_that_replace_uncommitted_ones_after_restart()
+    -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(2);
+        // this node was the leader of term 1. It appended its no-op and `x=1`,
+        // then crashed before it sent them, so they were never committed
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "x", "1"))?;
+
+        // the node restarts. What if commit_len started at the log length?
+        // Remove this line, and the test passes
+        raft.commit_len = raft.log_storage.len();
+
+        // meanwhile node1 became the leader of term 2 and committed `x=2` with node2
+        let now = Instant::now();
+        let (_, out) = Follower::new(1, now).act(
+            &mut raft,
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 2,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 2,
+                log_entries: vec![noop_entry(2), set_entry(2, "x", "2")],
+            })),
+            now,
+        )?;
+
+        // the follower replaces its uncommitted entries with the leader's ones
+        assert_eq!(
+            raft.log_storage.entries(0)?,
+            vec![noop_entry(2), set_entry(2, "x", "2")]
+        );
+        // and the state machine must get `x=2`
+        assert_eq!(
+            out.committed,
+            vec![KvCommand::Set {
+                key: "x".to_string(),
+                value: "2".to_string(),
+            }]
+        );
         Ok(())
     }
 }

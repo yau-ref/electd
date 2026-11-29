@@ -94,6 +94,7 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     timeouts: Timeouts,
     events: EventStream<C>,
     log_storage: S,
+    commit_len: LogIndex,
     node_output: mpsc::Sender<NodeOutput<C>>,
     committed: mpsc::Sender<Vec<C>>,
     leader: watch::Sender<Option<NodeId>>,
@@ -165,6 +166,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         Raft {
             peers,
             log_storage,
+            commit_len: 0,
             own_id,
             timeouts,
             events,
@@ -238,6 +240,15 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
+    fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError> {
+        let new_commit_len = self.commit_len.max(len);
+        let entries = self
+            .log_storage
+            .entries_range(self.commit_len, new_commit_len)?;
+        self.commit_len = new_commit_len;
+        Ok(entries)
+    }
+
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
         committed: &mpsc::Sender<Vec<C>>,
@@ -297,20 +308,20 @@ mod tests {
             self.0.entries(from_index)
         }
 
+        fn entries_range(
+            &self,
+            from_index: LogIndex,
+            to_index: LogIndex,
+        ) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
+            self.0.entries_range(from_index, to_index)
+        }
+
         fn len(&self) -> LogIndex {
             self.0.len()
         }
 
         fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError> {
             self.0.term(index)
-        }
-
-        fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
-            self.0.commit(len)
-        }
-
-        fn committed(&self) -> LogIndex {
-            self.0.committed()
         }
 
         fn persistent_state(&self) -> &PersistentState {

@@ -3,17 +3,17 @@ use std::time::Instant;
 
 use log::{debug, info, warn};
 
-use super::context::Context;
+use super::NodeRaftState;
 use super::follower::Follower;
-use super::log_storage::LogStorageError;
-use super::state::NodeRaftState;
-use super::{
+use crate::raft::context::Context;
+use crate::raft::log_storage::LogStorageError;
+use crate::raft::{
     AppendRequest, Command, Entry, Event, LogIndex, NodeId, NodeOutput, Payload, RaftMsg,
     StepOutput, Term,
 };
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Leader {
+pub struct Leader {
     pub(super) term: Term,
     pub(super) sent_length: HashMap<NodeId, LogIndex>,
     pub(super) acked_length: HashMap<NodeId, LogIndex>,
@@ -31,7 +31,7 @@ impl Leader {
         }
     }
 
-    pub(super) fn act<C: Command>(
+    pub fn act<C: Command>(
         mut self,
         mut ctx: Context<'_, C>,
         event: Event<C>,
@@ -195,7 +195,7 @@ mod tests {
 
     use super::Leader;
     use crate::kv::KvCommand;
-    use crate::raft::follower::Follower;
+    use crate::raft::state::follower::Follower;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};

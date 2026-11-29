@@ -1,10 +1,7 @@
-mod candidate;
 mod context;
 mod entry;
 mod error;
 mod event;
-mod follower;
-mod leader;
 pub mod log_storage;
 mod messages;
 mod output;
@@ -23,10 +20,9 @@ pub use types::{Command, LogIndex, NodeId, Term};
 
 use context::Context;
 use event::{Event, EventStream};
-use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
-use log_storage::{LogStorage, LogStorageError, PersistentState};
+use log_storage::{LogStorage, LogStorageError};
 use output::StepOutput;
 use state::NodeRaftState;
 use std::time::Instant;
@@ -92,7 +88,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), RaftError> {
-        let mut state = self.initial_state(Instant::now());
+        let mut state = NodeRaftState::initial(self.log_storage.persistent_state(), Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
         let mut ticks = interval(self.timeouts.heartbeat);
@@ -117,14 +113,6 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         info!("raft stopped in state {}", state);
         // each event is already persisted above, this one also reports the error
         Ok(self.log_storage.persist().await?)
-    }
-
-    fn initial_state(&self, now: Instant) -> NodeRaftState {
-        let PersistentState { term, vote } = self.log_storage.persistent_state().clone();
-        NodeRaftState::Follower(Follower {
-            voted_for: vote,
-            ..Follower::new(term, now)
-        })
     }
 
     async fn persist_state_and_log(
@@ -216,12 +204,14 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Committed, Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft,
+        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Raft,
         RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
-    use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
+    use crate::raft::log_storage::{
+        LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
+    };
     use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
@@ -386,7 +376,7 @@ mod tests {
             vote: Some("node1".into()),
         })?;
 
-        let state = raft.initial_state(now);
+        let state = NodeRaftState::initial(raft.log_storage.persistent_state(), now);
         let (_, out) = raft.tick(
             state,
             Event::Msg(RaftMsg::VoteRequest {

@@ -1,9 +1,15 @@
-use std::fmt::Display;
+mod candidate;
+mod follower;
+mod leader;
 
-use super::candidate::Candidate;
-use super::follower::Follower;
-use super::leader::Leader;
-use super::{NodeId, PersistentState};
+use std::fmt::Display;
+use std::time::Instant;
+
+use super::NodeId;
+use super::log_storage::PersistentState;
+use candidate::Candidate;
+use follower::Follower;
+use leader::Leader;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum NodeRaftState {
@@ -13,6 +19,15 @@ pub(super) enum NodeRaftState {
 }
 
 impl NodeRaftState {
+    /// A node starts as a follower, with the term and vote it saved before a restart
+    pub(super) fn initial(persistent: &PersistentState, now: Instant) -> Self {
+        let PersistentState { term, vote } = persistent;
+        NodeRaftState::Follower(Follower {
+            voted_for: vote.clone(),
+            ..Follower::new(*term, now)
+        })
+    }
+
     pub(super) fn persistent_state(&self, own_id: &NodeId) -> PersistentState {
         match self {
             NodeRaftState::Follower(Follower {

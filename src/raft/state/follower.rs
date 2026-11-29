@@ -2,14 +2,16 @@ use std::time::Instant;
 
 use log::info;
 
+use super::NodeRaftState;
 use super::candidate::Candidate;
-use super::context::Context;
-use super::log_storage::LogStorageError;
-use super::state::NodeRaftState;
-use super::{AppendRequest, Command, Entry, Event, NodeId, NodeOutput, RaftMsg, StepOutput, Term};
+use crate::raft::context::Context;
+use crate::raft::log_storage::LogStorageError;
+use crate::raft::{
+    AppendRequest, Command, Entry, Event, NodeId, NodeOutput, RaftMsg, StepOutput, Term,
+};
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Follower {
+pub struct Follower {
     pub(super) term: Term,
     pub(super) last_heartbeat: Instant,
     pub(super) leader_id: Option<NodeId>,
@@ -26,7 +28,7 @@ impl Follower {
         }
     }
 
-    pub(super) fn act<C: Command>(
+    pub fn act<C: Command>(
         self,
         mut ctx: Context<'_, C>,
         event: Event<C>,
@@ -251,7 +253,7 @@ mod tests {
 
     use super::Follower;
     use crate::kv::KvCommand;
-    use crate::raft::candidate::Candidate;
+    use crate::raft::state::candidate::Candidate;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};

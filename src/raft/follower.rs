@@ -910,8 +910,8 @@ mod tests {
     }
 
     #[test]
-    fn follower_does_not_commit_applied_entries_again_after_restart()
-    -> Result<(), LogStorageError> {
+    fn follower_does_not_commit_applied_entries_again_after_restart() -> Result<(), LogStorageError>
+    {
         let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(noop_entry(1))?;
         raft.log_storage.append(set_entry(1, "a", "1"))?;

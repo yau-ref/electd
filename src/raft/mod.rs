@@ -2,6 +2,7 @@ mod candidate;
 mod context;
 mod entry;
 mod error;
+mod event;
 mod follower;
 mod leader;
 pub mod log_storage;
@@ -21,6 +22,7 @@ pub use timeouts::Timeouts;
 pub use types::{Command, Committed, LogIndex, NodeId, Term};
 
 use context::Context;
+use event::{Event, EventStream};
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
@@ -31,7 +33,6 @@ use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use types::Event;
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
@@ -51,8 +52,6 @@ pub struct PeerChannels<C> {
     /// Messages for other nodes
     pub outbox: mpsc::Sender<NodeOutput<C>>,
 }
-
-type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(

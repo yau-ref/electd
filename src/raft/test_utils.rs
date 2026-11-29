@@ -106,6 +106,8 @@ pub(super) struct TestCluster {
     nodes: Vec<ClusterNode>,
     /// Messages not delivered yet: (from, to, msg)
     in_flight: VecDeque<(usize, usize, RaftMsg<KvCommand>)>,
+    /// Network group of each node, messages between groups are dropped
+    groups: Vec<usize>,
 }
 
 impl TestCluster {
@@ -134,7 +136,23 @@ impl TestCluster {
         TestCluster {
             nodes,
             in_flight: VecDeque::new(),
+            groups: vec![0; size],
         }
+    }
+
+    /// Cuts the network into groups: a message reaches only nodes of its own group.
+    /// List every node, a node that is not listed stays in its old group.
+    pub(super) fn partition(&mut self, groups: &[&[usize]]) {
+        for (group, members) in groups.iter().enumerate() {
+            for &index in *members {
+                self.groups[index] = group;
+            }
+        }
+    }
+
+    /// Joins all nodes into one network again.
+    pub(super) fn heal(&mut self) {
+        self.groups.fill(0);
     }
 
     /// Moves the clock of one node just past the election timeout.
@@ -153,9 +171,13 @@ impl TestCluster {
     }
 
     /// Delivers messages until none are left, the answers too.
+    /// Drops messages between different groups, see `partition()`.
     pub(super) fn deliver_all(&mut self) -> Result<(), LogStorageError> {
         let mut deliveries = 0;
-        while let Some((_from, to, msg)) = self.in_flight.pop_front() {
+        while let Some((from, to, msg)) = self.in_flight.pop_front() {
+            if self.groups[from] != self.groups[to] {
+                continue;
+            }
             deliveries += 1;
             assert!(
                 deliveries <= Self::MAX_DELIVERIES,
@@ -182,6 +204,11 @@ impl TestCluster {
     /// Commands this node committed, in order.
     pub(super) fn committed(&self, index: usize) -> &[KvCommand] {
         &self.nodes[index].committed
+    }
+
+    /// All log entries of this node.
+    pub(super) fn log(&self, index: usize) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
+        self.nodes[index].raft.log_storage.entries(0)
     }
 
     /// One event for one node, in the same order as `Raft::run`.

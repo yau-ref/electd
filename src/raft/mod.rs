@@ -1,96 +1,34 @@
-mod candidate;
 mod context;
-mod follower;
-mod leader;
+mod entry;
+mod error;
+mod event;
 pub mod log_storage;
+mod messages;
+mod output;
 mod state;
 #[cfg(test)]
 mod test_utils;
+mod timeouts;
 mod types;
 
-pub use types::{
-    AppendRequest, Command, Committed, Entry, LogIndex, NodeId, Payload, RaftMsg, Term,
-};
+pub use entry::{Entry, Payload};
+pub use error::{RaftError, TimeoutsError};
+pub use messages::{AppendRequest, RaftMsg};
+pub use output::{Committed, NodeOutput};
+pub use timeouts::Timeouts;
+pub use types::{Command, LogIndex, NodeId, Term};
 
 use context::Context;
-use follower::Follower;
+use event::{Event, EventStream};
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
+use output::StepOutput;
 use state::NodeRaftState;
-use std::ops::RangeInclusive;
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Duration, interval};
+use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use types::{Event, PersistentState};
-
-#[derive(Debug, Clone, Copy)]
-pub struct Timeouts {
-    /// Starts an election when no heartbeat comes from the leader,
-    /// and restarts an ongoing election that takes too long.
-    /// The caller picks it at random, so nodes don't time out together
-    /// (the paper uses a value between 150ms and 300ms)
-    pub election: Duration,
-    /// Interval between ticks - the leader sends a heartbeat on each tick.
-    /// Should be about 1/10 of the election timeout
-    pub heartbeat: Duration,
-}
-
-impl Timeouts {
-    pub const ELECTION_MIN_MS: u64 = 150;
-    pub const ELECTION_MAX_MS: u64 = 300;
-    pub const HEARTBEAT_MS: u64 = 50;
-
-    pub fn default_randomized() -> Self {
-        Timeouts {
-            election: Duration::from_millis(rand::random_range(
-                Self::ELECTION_MIN_MS..=Self::ELECTION_MAX_MS,
-            )),
-            heartbeat: Duration::from_millis(Self::HEARTBEAT_MS),
-        }
-    }
-
-    pub fn new(election_ms: RangeInclusive<u64>, heartbeat_ms: u64) -> Result<Self, TimeoutsError> {
-        if heartbeat_ms == 0 {
-            return Err(TimeoutsError::ZeroHeartbeat);
-        }
-        if election_ms.is_empty() {
-            return Err(TimeoutsError::EmptyElectionRange {
-                min: *election_ms.start(),
-                max: *election_ms.end(),
-            });
-        }
-        Ok(Timeouts {
-            election: Duration::from_millis(rand::random_range(election_ms)),
-            heartbeat: Duration::from_millis(heartbeat_ms),
-        })
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum TimeoutsError {
-    #[error("election timeout min ({min}ms) is greater than max ({max}ms)")]
-    EmptyElectionRange { min: u64, max: u64 },
-    #[error("heartbeat must be greater than 0")]
-    ZeroHeartbeat,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum RaftError {
-    #[error("{0}")]
-    LogStorage(LogStorageError),
-    #[error("node output channel is closed")]
-    NodeOutputClosed,
-    #[error("state machine output channel is closed")]
-    StateMachineOutputClosed,
-}
-
-impl From<LogStorageError> for RaftError {
-    fn from(err: LogStorageError) -> Self {
-        RaftError::LogStorage(err)
-    }
-}
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,
@@ -110,42 +48,6 @@ pub struct PeerChannels<C> {
     /// Messages for other nodes
     pub outbox: mpsc::Sender<NodeOutput<C>>,
 }
-
-#[derive(Debug)]
-pub enum NodeOutput<C> {
-    All(RaftMsg<C>),
-    One((NodeId, RaftMsg<C>)),
-}
-
-/// What a single step of Raft produced.
-#[derive(Debug)]
-struct StepOutput<C> {
-    // messages for other nodes
-    msgs: Vec<NodeOutput<C>>,
-    commit_len: Option<LogIndex>,
-}
-
-// written by hand: #[derive(Default)] would require C: Default
-impl<C> Default for StepOutput<C> {
-    fn default() -> Self {
-        StepOutput {
-            msgs: vec![],
-            commit_len: None,
-        }
-    }
-}
-
-impl<C> StepOutput<C> {
-    /// Output with messages only, nothing committed.
-    fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
-        StepOutput {
-            msgs,
-            commit_len: None,
-        }
-    }
-}
-
-type EventStream<C> = BoxStream<'static, Event<C>>;
 
 impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     pub fn new(
@@ -186,7 +88,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), RaftError> {
-        let mut state = self.initial_state(Instant::now());
+        let mut state = NodeRaftState::initial(self.log_storage.persistent_state(), Instant::now());
 
         // todo: consider setting interval.set_missed_tick_behavior
         let mut ticks = interval(self.timeouts.heartbeat);
@@ -211,14 +113,6 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         info!("raft stopped in state {}", state);
         // each event is already persisted above, this one also reports the error
         Ok(self.log_storage.persist().await?)
-    }
-
-    fn initial_state(&self, now: Instant) -> NodeRaftState {
-        let PersistentState { term, vote } = self.log_storage.persistent_state().clone();
-        NodeRaftState::Follower(Follower {
-            voted_for: vote,
-            ..Follower::new(term, now)
-        })
     }
 
     async fn persist_state_and_log(
@@ -310,12 +204,14 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Committed, Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft,
+        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Raft,
         RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
-    use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
+    use crate::raft::log_storage::{
+        LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
+    };
     use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
@@ -480,7 +376,7 @@ mod tests {
             vote: Some("node1".into()),
         })?;
 
-        let state = raft.initial_state(now);
+        let state = NodeRaftState::initial(raft.log_storage.persistent_state(), now);
         let (_, out) = raft.tick(
             state,
             Event::Msg(RaftMsg::VoteRequest {

@@ -3,15 +3,15 @@ use std::time::Instant;
 
 use log::{debug, info, warn};
 
-use super::context::Context;
+use super::NodeRaftState;
 use super::follower::Follower;
 use super::leader::Leader;
-use super::log_storage::LogStorageError;
-use super::state::NodeRaftState;
-use super::{Command, Entry, Event, NodeId, Payload, RaftMsg, StepOutput, Term};
+use crate::raft::context::Context;
+use crate::raft::log_storage::LogStorageError;
+use crate::raft::{Command, Entry, Event, NodeId, Payload, RaftMsg, StepOutput, Term};
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Candidate {
+pub struct Candidate {
     pub(super) term: Term,
     pub(super) votes: HashSet<NodeId>,
     pub(super) election_started: Instant,
@@ -26,7 +26,7 @@ impl Candidate {
         }
     }
 
-    pub(super) fn act<C: Command>(
+    pub fn act<C: Command>(
         self,
         mut ctx: Context<'_, C>,
         event: Event<C>,
@@ -134,10 +134,10 @@ mod tests {
 
     use super::Candidate;
     use crate::kv::KvCommand;
-    use crate::raft::follower::Follower;
-    use crate::raft::leader::Leader;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
+    use crate::raft::state::follower::Follower;
+    use crate::raft::state::leader::Leader;
     use crate::raft::test_utils::{noop_entry, test_raft};
     use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg, Term};
 

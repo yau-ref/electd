@@ -1,7 +1,7 @@
 use log::debug;
 
-use super::{LogStorage, LogStorageError, PersistFuture};
-use crate::raft::{Command, Entry, LogIndex, PersistentState, Term};
+use super::{LogStorage, LogStorageError, PersistFuture, PersistentState};
+use crate::raft::{Command, Entry, LogIndex, Term};
 
 pub struct MemLogStorage<C> {
     entries: Vec<Entry<C>>,

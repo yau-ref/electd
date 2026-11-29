@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, Committed, NodeId, Raft, RaftError, Timeouts};
+use crate::raft::{Command, Committed, LogIndex, NodeId, Raft, RaftError, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -33,6 +33,8 @@ impl<C: Command> Node<C> {
         storage: Box<dyn LogStorage<C>>,
         transport: Transport<C>,
         committed: mpsc::Sender<Committed<C>>,
+        // log entries the state machine has already applied
+        commit_len: LogIndex,
         timeouts: Timeouts,
     ) -> Self {
         let shutdown = CancellationToken::new();
@@ -51,6 +53,7 @@ impl<C: Command> Node<C> {
             app_msgs.boxed(),
             committed,
             storage,
+            commit_len,
             timeouts,
         );
         let leader = raft.leader_watch();
@@ -145,6 +148,7 @@ mod tests {
             Box::new(MemLogStorage::<KvCommand>::new()),
             null_transport(),
             committed,
+            0,
             Timeouts {
                 election: Duration::from_millis(5000),
                 heartbeat: Duration::from_millis(3000),

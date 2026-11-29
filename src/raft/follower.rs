@@ -871,10 +871,8 @@ mod tests {
         // then crashed before it sent them, so they were never committed
         raft.log_storage.append(noop_entry(1))?;
         raft.log_storage.append(set_entry(1, "x", "1"))?;
-
-        // the node restarts. What if commit_len started at the log length?
-        // Remove this line, and the test passes
-        raft.commit_len = raft.log_storage.len();
+        // the node restarts: its state machine applied nothing, so commit_len stays 0.
+        // Starting from the log length instead would skip `x=2` below
 
         // meanwhile node1 became the leader of term 2 and committed `x=2` with node2
         let now = Instant::now();
@@ -904,6 +902,62 @@ mod tests {
                 commit_len: 2,
                 commands: vec![KvCommand::Set {
                     key: "x".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn follower_does_not_commit_applied_entries_again_after_restart()
+    -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        // the node restarts, its state machine has applied both entries,
+        // so Raft::new gets commit_len = 2
+        raft.commit_len = 2;
+        let now = Instant::now();
+
+        // a heartbeat from the leader that has committed the same 2 entries
+        let (new_state, out) = Follower::new(1, now).act(
+            raft.ctx(),
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 2,
+                log_prefix_term: 1,
+                commit_len: 2,
+                log_entries: vec![],
+            })),
+            now,
+        )?;
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
+
+        // a new entry gets committed: only it goes to the state machine
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        let (_, out) = follower.act(
+            raft.ctx(),
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 2,
+                log_prefix_term: 1,
+                commit_len: 3,
+                log_entries: vec![set_entry(1, "b", "2")],
+            })),
+            now,
+        )?;
+        assert_eq!(out.commit_len, Some(3), "unexpected output: {:?}", out);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: vec![KvCommand::Set {
+                    key: "b".to_string(),
                     value: "2".to_string(),
                 }],
             })

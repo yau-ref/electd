@@ -44,6 +44,7 @@ pub(super) fn test_raft(
         commands.boxed(),
         committed_sender,
         MemLogStorage::new(),
+        0,
         TEST_TIMEOUTS,
     );
     (raft, node_output, committed)

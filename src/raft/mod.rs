@@ -155,6 +155,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         commands: BoxStream<'static, C>,
         committed: mpsc::Sender<Committed<C>>,
         log_storage: S,
+        // log entries the state machine has already applied
+        commit_len: LogIndex,
         timeouts: Timeouts,
     ) -> Self {
         let PeerChannels {
@@ -169,7 +171,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         Raft {
             peers,
             log_storage,
-            commit_len: 0,
+            commit_len,
             own_id,
             timeouts,
             events,
@@ -387,6 +389,7 @@ mod tests {
             commands.boxed(),
             committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
+            0,
             TEST_TIMEOUTS,
         );
 
@@ -439,6 +442,7 @@ mod tests {
             commands.boxed(),
             committed_sender,
             MemLogStorage::new(),
+            0,
             TEST_TIMEOUTS,
         );
 

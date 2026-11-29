@@ -24,14 +24,14 @@ use context::Context;
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
-use log_storage::{LogStorage, LogStorageError};
+use log_storage::{LogStorage, LogStorageError, PersistentState};
 use output::StepOutput;
 use state::NodeRaftState;
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use types::{Event, PersistentState};
+use types::Event;
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
     peers: Vec<NodeId>,

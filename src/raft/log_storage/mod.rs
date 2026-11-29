@@ -5,8 +5,9 @@ pub use mem::MemLogStorage;
 pub use rocks::RocksDbLogStorage;
 
 use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
 
-use crate::raft::{Entry, LogIndex, PersistentState, Term};
+use crate::raft::{Entry, LogIndex, NodeId, Term};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
@@ -26,6 +27,12 @@ pub enum LogStorageError {
     MissingEntry { index: LogIndex },
     #[error("log key {key:02x?} is not a valid entry index")]
     InvalidKey { key: Vec<u8> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistentState {
+    pub term: Term,
+    pub vote: Option<NodeId>,
 }
 
 pub type PersistFuture<'a> = BoxFuture<'a, Result<(), LogStorageError>>;

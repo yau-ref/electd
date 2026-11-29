@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::messages::RaftMsg;
 
@@ -21,12 +21,6 @@ pub(super) enum Event<C> {
     Msg(RaftMsg<C>),
     // Command from a client to append to the log
     Command(C),
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PersistentState {
-    pub term: Term,
-    pub vote: Option<NodeId>,
 }
 
 /// newly committed commands sent to the state machine

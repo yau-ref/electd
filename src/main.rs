@@ -25,7 +25,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 #[tokio::main]
 async fn main() -> ExitCode {
     init_logger();
-    info!("starting node");
     let cfg: ElectdConfig = Config::builder()
         .add_source(::config::File::with_name("config"))
         .add_source(::config::Environment::with_prefix("ELECTD"))
@@ -33,6 +32,8 @@ async fn main() -> ExitCode {
         .expect("failed to find config file")
         .try_deserialize()
         .expect("failed to parse config file");
+
+    info!("starting electd node {}", cfg.id);
 
     let own_addrs = cfg
         .nodes

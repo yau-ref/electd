@@ -1,1 +1,68 @@
 # electd
+
+electd is a Rust implementation of the [Raft](https://raft.github.io/) consensus algorithm,
+with a minimal key-value store on top.
+Use it as a library or run it as a standalone service.
+
+As a service, a cluster of nodes elects a leader. The leader replicates a log of commands to the other nodes.
+Each node applies committed commands to its own key-value store.
+Clients read and write keys through an HTTP API.
+
+As a library, Raft is generic over the command type, so it can drive any state machine.
+
+## What works now
+
+- **Leader election** with random timeouts and votes that survive restarts.
+- **Log replication** that repairs follower logs until they match the leader's log.
+- **Commit** once a majority has an entry from the leader's current term.
+- **Log storage** in RocksDB or in memory.
+- **Key-value state machine** in RocksDB that does not apply entries twice after a restart.
+- **HTTP API** on every node, with writes redirected to the leader.
+- **Graceful shutdown** on Ctrl+C or SIGTERM.
+- **Tests** for each role, for a simulated cluster with network splits and end to end with 3 processes.
+
+## Design principles
+
+- **Raft logic is a state machine of roles.** A node is always a `Follower`, a `Candidate` or a `Leader`.
+  Each event can move it to another role.
+  Do not confuse this with the Raft *replicated state machine*,
+  which applies committed commands (e.g. the key-value store).
+- **Roles do no I/O.** Each role takes one event and the current time
+  and returns the next role and the output. 
+  The reason for this design is easy testing. 
+  The step function is not async and it never reads the clock: the caller passes the current time.
+  So a test can call it directly with any role, event and time and then check the result.
+  It does not need Tokio, real timers or sockets.
+  The test cluster uses this to deliver messages by hand and split the network at any point.
+- **One event loop.** Ticks, messages from peers and client commands are merged into one stream.
+  Raft handles them one at a time, so it needs no locks.
+- **Persistance.** After each event, the term, the vote and new log entries are saved to disk.
+  Only then does the node send messages or commit entries.
+- **Each role owns its data.** The three roles are separate types in one enum.
+  A role change consumes the old role, so old data cannot leak into the new one.
+- **Replaceable parts.** Raft, the transport and the state machine output talk to each other
+  through Tokio `mpsc` channels.
+  The transport and the state machine are pluggable: `Node::new` takes any `Transport`
+  and the sender for committed commands (`Committed` batches).
+  Log storage is a trait (`LogStorage`).
+  A command can be any type that follows requirements (see api).
+- **Stop on failure** 
+  When storage or a channel fails, the node stops instead of running in a broken state.
+  One cancellation token stops Raft, the transport and the HTTP API together.
+
+## Getting started
+
+Build the project and start three nodes in three terminals. Run them from the repository root,
+because each node reads `config.toml` from the current directory.
+
+```sh
+ELECTD_ID=node0 ./target/release/electd
+ELECTD_ID=node1 ./target/release/electd
+ELECTD_ID=node2 ./target/release/electd
+```
+Then you can try following request to put and get some value:
+
+```sh
+http --follow PUT localhost:8080/kv/greeting value=hello # 202 Accepted
+http localhost:8081/kv/greeting                          # {"value": "hello"}
+```

@@ -1,4 +1,5 @@
 mod candidate;
+mod context;
 mod follower;
 mod leader;
 pub mod log_storage;
@@ -9,6 +10,7 @@ mod types;
 
 pub use types::{AppendRequest, Command, Entry, LogIndex, NodeId, Payload, RaftMsg, Term};
 
+use context::Context;
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
@@ -238,9 +240,19 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         match state {
-            NodeRaftState::Leader(leader) => leader.act(self, event, now),
-            NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
-            NodeRaftState::Follower(follower) => follower.act(self, event, now),
+            NodeRaftState::Leader(leader) => leader.act(self.ctx(), event, now),
+            NodeRaftState::Candidate(candidate) => candidate.act(self.ctx(), event, now),
+            NodeRaftState::Follower(follower) => follower.act(self.ctx(), event, now),
+        }
+    }
+
+    fn ctx(&mut self) -> Context<'_, C> {
+        Context {
+            own_id: &self.own_id,
+            peers: &self.peers,
+            timeouts: self.timeouts,
+            commit_len: self.commit_len,
+            log: &mut self.log_storage,
         }
     }
 

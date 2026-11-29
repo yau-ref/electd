@@ -3,11 +3,12 @@ use std::time::Instant;
 
 use log::{debug, info, warn};
 
+use super::context::Context;
 use super::follower::Follower;
 use super::leader::Leader;
-use super::log_storage::{LogStorage, LogStorageError};
+use super::log_storage::LogStorageError;
 use super::state::NodeRaftState;
-use super::{Command, Entry, Event, NodeId, Payload, Raft, RaftMsg, StepOutput, Term};
+use super::{Command, Entry, Event, NodeId, Payload, RaftMsg, StepOutput, Term};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Candidate {
@@ -25,9 +26,9 @@ impl Candidate {
         }
     }
 
-    pub(super) fn act<C: Command, S: LogStorage<C>>(
+    pub(super) fn act<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        mut ctx: Context<'_, C>,
         event: Event<C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
@@ -40,21 +41,21 @@ impl Candidate {
                     "{} | Found newer term {}, going to become follower",
                     self, msg_term
                 );
-                return Follower::new(msg_term, now).act(raft, event, now);
+                return Follower::new(msg_term, now).act(ctx, event, now);
             }
             if msg_term == self.term && matches!(msg, RaftMsg::AppendRequest(_)) {
                 // another node won the election in this term
                 info!("{} | Another node is the leader of term {}", self, msg_term);
                 let follower = Follower {
-                    voted_for: Some(raft.own_id.clone()),
+                    voted_for: Some(ctx.own_id.clone()),
                     ..Follower::new(self.term, now)
                 };
-                return follower.act(raft, event, now);
+                return follower.act(ctx, event, now);
             }
         }
 
-        if now - self.election_started > raft.timeouts.election {
-            return Ok(self.on_election_timeout(&raft.own_id, now));
+        if now - self.election_started > ctx.timeouts.election {
+            return Ok(self.on_election_timeout(ctx.own_id, now));
         }
 
         match event {
@@ -62,7 +63,7 @@ impl Candidate {
                 sender,
                 term: vote_term,
                 granted,
-            }) if vote_term == self.term && granted => self.on_vote_granted(raft, sender),
+            }) if vote_term == self.term && granted => self.on_vote_granted(&mut ctx, sender),
             _ => Ok((NodeRaftState::Candidate(self), StepOutput::default())),
         }
     }
@@ -85,12 +86,12 @@ impl Candidate {
         )
     }
 
-    fn on_vote_granted<C: Command, S: LogStorage<C>>(
+    fn on_vote_granted<C: Command>(
         mut self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
         voter: NodeId,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        if !raft.peers.contains(&voter) {
+        if !ctx.peers.contains(&voter) {
             warn!("Ignoring vote from unknown node {}", voter);
             return Ok((NodeRaftState::Candidate(self), StepOutput::default()));
         }
@@ -100,9 +101,9 @@ impl Candidate {
         }
 
         let total_votes = self.votes.len();
-        if total_votes > raft.peers.len().div_ceil(2) {
+        if total_votes > ctx.peers.len().div_ceil(2) {
             info!("{} | Yaaay, I'm a leader now", self);
-            self.on_elected(raft)
+            self.on_elected(ctx)
         } else {
             info!(
                 "{} | Got {} votes, which is not enough, waiting for more",
@@ -112,16 +113,16 @@ impl Candidate {
         }
     }
 
-    fn on_elected<C: Command, S: LogStorage<C>>(
+    fn on_elected<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        raft.log_storage.append(Entry {
+        ctx.log.append(Entry {
             term: self.term,
             payload: Payload::Noop,
         })?;
         Ok((
-            NodeRaftState::Leader(Leader::new(self.term, &raft.peers, raft.log_storage.len())),
+            NodeRaftState::Leader(Leader::new(self.term, ctx.peers, ctx.log.len())),
             StepOutput::default(),
         ))
     }
@@ -161,7 +162,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
 
         let candidate = Candidate::new(term, &raft.own_id, Instant::now());
-        let (new_state, out) = candidate.on_elected(&mut raft)?;
+        let (new_state, out) = candidate.on_elected(&mut raft.ctx())?;
 
         assert_eq!(
             new_state,
@@ -180,7 +181,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
         let candidate = Candidate::new(term, &raft.own_id, now);
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node1", term), now)?;
 
         assert_eq!(
             new_state,
@@ -198,7 +199,7 @@ mod tests {
 
         let now = Instant::now();
         let (new_state, _) = Candidate::new(term, &raft.own_id, now).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteResponse {
                 sender: "node1".into(),
                 term,
@@ -220,15 +221,15 @@ mod tests {
         let now = Instant::now();
 
         let candidate = Candidate::new(term, &raft.own_id, now);
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node1", term), now)?;
         let candidate = expect_candidate(new_state);
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node2", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node2", term), now)?;
 
         // its own vote, node1 and node2: 3 votes are not enough
         let candidate = expect_candidate(new_state);
         assert_eq!(candidate.votes.len(), 3);
 
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node3", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node3", term), now)?;
         assert_eq!(
             new_state,
             NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
@@ -244,7 +245,7 @@ mod tests {
 
         // node1 won the election in this term and sends its no-op
         let (new_state, out) = Candidate::new(term, &raft.own_id, now).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term,
@@ -290,7 +291,7 @@ mod tests {
         let now = Instant::now();
 
         let (new_state, out) = Candidate::new(term, &raft.own_id, now).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteResponse {
                 sender: "node1".into(),
                 term: term + 1,
@@ -315,16 +316,16 @@ mod tests {
         let now = Instant::now();
 
         let candidate = Candidate::new(term, &raft.own_id, now);
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node1", term), now)?;
 
         // the same vote again, as when UDP delivers a packet twice
         let candidate = expect_candidate(new_state);
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node1", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node1", term), now)?;
         let candidate = expect_candidate(new_state);
         assert_eq!(candidate.votes.len(), 2);
 
         // a vote from another node makes 3
-        let (new_state, _) = candidate.act(&mut raft, granted_vote("node2", term), now)?;
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node2", term), now)?;
         assert_eq!(
             new_state,
             NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()))
@@ -342,7 +343,7 @@ mod tests {
         let mut candidate = Candidate::new(term, &raft.own_id, now);
         // a node that is not in the config, and a packet that claims to be from this node
         for voter in ["node9", "node0"] {
-            let (new_state, out) = candidate.act(&mut raft, granted_vote(voter, term), now)?;
+            let (new_state, out) = candidate.act(raft.ctx(), granted_vote(voter, term), now)?;
             assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
             candidate = expect_candidate(new_state);
         }

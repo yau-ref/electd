@@ -4,6 +4,7 @@ mod error;
 mod follower;
 mod leader;
 pub mod log_storage;
+mod messages;
 mod state;
 #[cfg(test)]
 mod test_utils;
@@ -12,9 +13,8 @@ mod types;
 
 pub use error::{RaftError, TimeoutsError};
 pub use timeouts::Timeouts;
-pub use types::{
-    AppendRequest, Command, Committed, Entry, LogIndex, NodeId, Payload, RaftMsg, Term,
-};
+pub use messages::{AppendRequest, RaftMsg};
+pub use types::{Command, Committed, Entry, LogIndex, NodeId, Payload, Term};
 
 use context::Context;
 use follower::Follower;

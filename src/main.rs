@@ -12,7 +12,7 @@ use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
-use electd::raft::{NodeId, Timeouts};
+use electd::raft::{Committed, NodeId, Timeouts};
 use electd::stm::{LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
 use log::{error, info, warn};
 use tokio::task::JoinHandle;
@@ -63,7 +63,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+    let (committed, committed_stream) = event_stream::<Committed<KvCommand>>();
     let (stm, kv_reader) = match spawn_stm(&cfg, committed_stream) {
         Ok(stm) => stm,
         Err(err) => {
@@ -161,7 +161,7 @@ type StmTask = JoinHandle<Result<(), StmError>>;
 
 fn spawn_stm(
     cfg: &ElectdConfig,
-    committed: ReceiverStream<Vec<KvCommand>>,
+    committed: ReceiverStream<Committed<KvCommand>>,
 ) -> Result<(StmTask, Option<RocksDbKvReader>), StmError> {
     info!("state machine backend: {:?}", cfg.stm_backend);
     let stm = match cfg.stm_backend {

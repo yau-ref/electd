@@ -255,7 +255,7 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg};
+    use crate::raft::{AppendRequest, Committed, Event, NodeOutput, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() -> Result<(), LogStorageError> {
@@ -740,7 +740,13 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        assert_eq!(raft.commit(3)?, expected);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: expected,
+            })
+        );
 
         // same heartbeat again: nothing new is committed
         let NodeRaftState::Follower(follower) = new_state else {
@@ -894,10 +900,13 @@ mod tests {
         assert_eq!(out.commit_len, Some(2), "unexpected output: {:?}", out);
         assert_eq!(
             raft.commit(2)?,
-            vec![KvCommand::Set {
-                key: "x".to_string(),
-                value: "2".to_string(),
-            }]
+            Some(Committed {
+                commit_len: 2,
+                commands: vec![KvCommand::Set {
+                    key: "x".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
         );
         Ok(())
     }

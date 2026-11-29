@@ -199,7 +199,7 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::raft::{AppendRequest, Event, NodeId, NodeOutput, RaftMsg};
+    use crate::raft::{AppendRequest, Committed, Event, NodeId, NodeOutput, RaftMsg};
 
     fn expect_leader(state: NodeRaftState) -> Leader {
         match state {
@@ -594,7 +594,13 @@ mod tests {
                 value: "2".to_string(),
             },
         ];
-        assert_eq!(raft.commit(3)?, expected);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: expected,
+            })
+        );
 
         // node2 catches up, but nothing new gets committed
         let (_, out) = expect_leader(new_state).act(

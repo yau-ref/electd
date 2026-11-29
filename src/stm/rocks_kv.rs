@@ -10,17 +10,18 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use super::StmError;
 use crate::kv::KvCommand;
+use crate::raft::Committed;
 
 /// Key-value state machine backed by RocksDB
 pub struct RocksDbKvStm {
     db: Arc<DB>,
-    committed: ReceiverStream<Vec<KvCommand>>,
+    committed: ReceiverStream<Committed<KvCommand>>,
 }
 
 impl RocksDbKvStm {
     pub fn open(
         path: impl AsRef<Path>,
-        committed: ReceiverStream<Vec<KvCommand>>,
+        committed: ReceiverStream<Committed<KvCommand>>,
     ) -> Result<Self, StmError> {
         let path = path.as_ref();
         let mut opts = Options::default();
@@ -44,8 +45,8 @@ impl RocksDbKvStm {
     }
 
     async fn run(mut self) -> Result<(), StmError> {
-        while let Some(cmds) = self.committed.next().await {
-            self.apply(cmds)?;
+        while let Some(committed) = self.committed.next().await {
+            self.apply(committed)?;
         }
         info!("kv stm stopped");
         Ok(())
@@ -53,9 +54,9 @@ impl RocksDbKvStm {
 
     // todo: after a restart Raft re-sends all committed commands
     // todo: no fsync - a lost write is replayed from the log after a restart
-    fn apply(&self, cmds: Vec<KvCommand>) -> Result<(), StmError> {
+    fn apply(&self, committed: Committed<KvCommand>) -> Result<(), StmError> {
         let mut batch = WriteBatch::default();
-        for cmd in cmds {
+        for cmd in committed.commands {
             match cmd {
                 KvCommand::Set { key, value } => batch.put(key, value),
                 KvCommand::Delete { key } => batch.delete(key),
@@ -102,7 +103,15 @@ mod tests {
     use super::RocksDbKvStm;
     use crate::io::event_stream;
     use crate::kv::KvCommand;
+    use crate::raft::{Committed, LogIndex};
     use crate::stm::StmError;
+
+    fn committed(commit_len: LogIndex, commands: Vec<KvCommand>) -> Committed<KvCommand> {
+        Committed {
+            commit_len,
+            commands,
+        }
+    }
 
     fn set(key: &str, value: &str) -> KvCommand {
         KvCommand::Set {
@@ -126,17 +135,17 @@ mod tests {
     #[test]
     fn set_update_and_delete() -> Result<(), StmError> {
         let dir = tempfile::tempdir().unwrap();
-        let (_committed, committed_stream) = event_stream::<Vec<KvCommand>>();
+        let (_committed, committed_stream) = event_stream::<Committed<KvCommand>>();
         let stm = RocksDbKvStm::open(dir.path(), committed_stream)?;
 
-        stm.apply(vec![set("a", "1"), set("b", "2")])?;
+        stm.apply(committed(2, vec![set("a", "1"), set("b", "2")]))?;
         assert_eq!(get(&stm, "a"), Some("1".to_string()));
         assert_eq!(get(&stm, "b"), Some("2".to_string()));
 
-        stm.apply(vec![set("a", "3")])?;
+        stm.apply(committed(3, vec![set("a", "3")]))?;
         assert_eq!(get(&stm, "a"), Some("3".to_string()));
 
-        stm.apply(vec![delete("a")])?;
+        stm.apply(committed(4, vec![delete("a")]))?;
         assert_eq!(get(&stm, "a"), None);
         // other keys are not touched
         assert_eq!(get(&stm, "b"), Some("2".to_string()));

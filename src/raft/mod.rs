@@ -8,7 +8,9 @@ mod state;
 mod test_utils;
 mod types;
 
-pub use types::{AppendRequest, Command, Entry, LogIndex, NodeId, Payload, RaftMsg, Term};
+pub use types::{
+    AppendRequest, Command, Committed, Entry, LogIndex, NodeId, Payload, RaftMsg, Term,
+};
 
 use context::Context;
 use follower::Follower;
@@ -98,7 +100,7 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     log_storage: S,
     commit_len: LogIndex,
     node_output: mpsc::Sender<NodeOutput<C>>,
-    committed: mpsc::Sender<Vec<C>>,
+    committed: mpsc::Sender<Committed<C>>,
     leader: watch::Sender<Option<NodeId>>,
 }
 
@@ -151,7 +153,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         peers: Vec<NodeId>,
         peer_channels: PeerChannels<C>,
         commands: BoxStream<'static, C>,
-        committed: mpsc::Sender<Vec<C>>,
+        committed: mpsc::Sender<Committed<C>>,
         log_storage: S,
         timeouts: Timeouts,
     ) -> Self {
@@ -195,11 +197,11 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
             // read the committed commands only after the log is persisted
-            let commands = match output.commit_len {
+            let committed = match output.commit_len {
                 Some(len) => self.commit(len)?,
-                None => vec![],
+                None => None,
             };
-            Self::send_output(&self.node_output, &self.committed, output.msgs, commands).await?;
+            Self::send_output(&self.node_output, &self.committed, output.msgs, committed).await?;
             state = new_state;
             self.leader.send_replace(state.leader_id(&self.own_id));
         }
@@ -256,29 +258,34 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    /// Returns the newly committed commands excluding noops
-    fn commit(&mut self, len: LogIndex) -> Result<Vec<C>, LogStorageError> {
-        let new_commit_len = self.commit_len.max(len);
-        let entries = self
-            .log_storage
-            .entries_range(self.commit_len, new_commit_len)?;
-        self.commit_len = new_commit_len;
-        Ok(entries
+    /// Returns the newly committed commands excluding noops,
+    fn commit(&mut self, len: LogIndex) -> Result<Option<Committed<C>>, LogStorageError> {
+        if len <= self.commit_len {
+            return Ok(None);
+        }
+        let entries = self.log_storage.entries_range(self.commit_len, len)?;
+        self.commit_len = len;
+        let commands = entries
             .into_iter()
             .filter_map(|entry| entry.payload.into_command())
-            .collect())
+            .collect();
+        // sent even without commands, so the state machine knows the exact commit length
+        Ok(Some(Committed {
+            commit_len: len,
+            commands,
+        }))
     }
 
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
-        committed: &mpsc::Sender<Vec<C>>,
+        committed: &mpsc::Sender<Committed<C>>,
         msgs: Vec<NodeOutput<C>>,
-        commands: Vec<C>,
+        batch: Option<Committed<C>>,
     ) -> Result<(), RaftError> {
         // send fails only when the receiver is gone, the channel never reopens - no retry
-        if !commands.is_empty() {
+        if let Some(batch) = batch {
             committed
-                .send(commands)
+                .send(batch)
                 .await
                 .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
@@ -301,8 +308,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft, RaftError,
-        RaftMsg, Term,
+        Committed, Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft,
+        RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
@@ -369,7 +376,7 @@ mod tests {
         let (_commands_sender, commands) = event_stream::<KvCommand>();
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
-        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
@@ -421,7 +428,7 @@ mod tests {
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
-        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
@@ -499,24 +506,38 @@ mod tests {
         raft.log_storage.append(set_entry(1, "a", "1"))?;
         raft.log_storage.append(set_entry(1, "b", "2"))?;
 
-        // the no-op is committed too, but it is not a command
+        // only the no-op: still a batch, so the state machine learns the commit length
+        assert_eq!(
+            raft.commit(1)?,
+            Some(Committed {
+                commit_len: 1,
+                commands: vec![],
+            })
+        );
+        // the no-op is not sent again, only the new command
         assert_eq!(
             raft.commit(2)?,
-            vec![KvCommand::Set {
-                key: "a".to_string(),
-                value: "1".to_string(),
-            }]
+            Some(Committed {
+                commit_len: 2,
+                commands: vec![KvCommand::Set {
+                    key: "a".to_string(),
+                    value: "1".to_string(),
+                }],
+            })
         );
-        // a smaller length does not move the commit back
-        assert!(raft.commit(1)?.is_empty());
+        // a length that is not past the commit length gives nothing
+        assert_eq!(raft.commit(2)?, None);
+        assert_eq!(raft.commit(1)?, None);
         assert_eq!(raft.commit_len, 2);
-        // only the entries after the old commit length
         assert_eq!(
             raft.commit(3)?,
-            vec![KvCommand::Set {
-                key: "b".to_string(),
-                value: "2".to_string(),
-            }]
+            Some(Committed {
+                commit_len: 3,
+                commands: vec![KvCommand::Set {
+                    key: "b".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
         );
         assert_eq!(raft.commit_len, 3);
         Ok(())

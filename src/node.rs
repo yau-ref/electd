@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, NodeId, Raft, RaftError, Timeouts};
+use crate::raft::{Command, Committed, NodeId, Raft, RaftError, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -32,7 +32,7 @@ impl<C: Command> Node<C> {
         peers: Vec<NodeId>,
         storage: Box<dyn LogStorage<C>>,
         transport: Transport<C>,
-        committed: mpsc::Sender<Vec<C>>,
+        committed: mpsc::Sender<Committed<C>>,
         timeouts: Timeouts,
     ) -> Self {
         let shutdown = CancellationToken::new();
@@ -115,7 +115,7 @@ mod tests {
     use crate::io::{Transport, event_stream};
     use crate::kv::KvCommand;
     use crate::raft::log_storage::MemLogStorage;
-    use crate::raft::{NodeOutput, PeerChannels, RaftMsg, Timeouts};
+    use crate::raft::{Committed, NodeOutput, PeerChannels, RaftMsg, Timeouts};
 
     /// A transport that is not connected to anything.
     fn null_transport() -> Transport<KvCommand> {
@@ -138,7 +138,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_returns_after_shutdown() -> Result<(), NodeError> {
-        let (committed, _committed) = event_stream::<Vec<KvCommand>>();
+        let (committed, _committed) = event_stream::<Committed<KvCommand>>();
         let node = Node::new(
             "node0".into(),
             vec![],

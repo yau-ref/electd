@@ -4,15 +4,15 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::StmError;
-use crate::raft::Command;
+use crate::raft::{Command, Committed};
 
 /// Logs every batch of committed commands
 pub struct LoggingStm<C> {
-    committed: ReceiverStream<Vec<C>>,
+    committed: ReceiverStream<Committed<C>>,
 }
 
 impl<C: Command> LoggingStm<C> {
-    pub fn new(committed: ReceiverStream<Vec<C>>) -> Self {
+    pub fn new(committed: ReceiverStream<Committed<C>>) -> Self {
         LoggingStm { committed }
     }
 
@@ -21,8 +21,11 @@ impl<C: Command> LoggingStm<C> {
     }
 
     async fn run(mut self) -> Result<(), StmError> {
-        while let Some(cmds) = self.committed.next().await {
-            info!("\x1b[32mCommitted {:?}\x1b[0m", cmds);
+        while let Some(batch) = self.committed.next().await {
+            info!(
+                "\x1b[32mCommitted {:?}, commit length = {}\x1b[0m",
+                batch.commands, batch.commit_len
+            );
         }
         info!("logging stm stopped");
         Ok(())

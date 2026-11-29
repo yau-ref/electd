@@ -7,6 +7,13 @@ pub enum NodeOutput<C> {
     One((NodeId, RaftMsg<C>)),
 }
 
+/// newly committed commands sent to the state machine
+#[derive(Clone, Debug, PartialEq)]
+pub struct Committed<C> {
+    pub commit_len: LogIndex,
+    pub commands: Vec<C>,
+}
+
 /// What a single step of Raft produced.
 #[derive(Debug)]
 pub(super) struct StepOutput<C> {

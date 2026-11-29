@@ -17,9 +17,9 @@ mod types;
 pub use entry::{Entry, Payload};
 pub use error::{RaftError, TimeoutsError};
 pub use messages::{AppendRequest, RaftMsg};
-pub use output::NodeOutput;
+pub use output::{Committed, NodeOutput};
 pub use timeouts::Timeouts;
-pub use types::{Command, Committed, LogIndex, NodeId, Term};
+pub use types::{Command, LogIndex, NodeId, Term};
 
 use context::Context;
 use event::{Event, EventStream};

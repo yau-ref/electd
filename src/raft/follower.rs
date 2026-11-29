@@ -175,26 +175,19 @@ impl Follower {
         // if accepted this part of followers log matches leaders log
         let matched_len = log_prefix_len + log_entries.len() as u64;
 
-        let committed = if accepted {
+        let new_commit_len = if accepted {
             state.append_entries(raft, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(matched_len);
-            let committed = raft.commit(commit_to)?;
-            if !committed.is_empty() {
-                info!(
-                    "{} | Committed {} entries, committed length = {}",
-                    state,
-                    committed.len(),
-                    raft.commit_len
-                );
+            if commit_to > raft.commit_len {
+                info!("{} | Committing up to {}", state, commit_to);
+                Some(commit_to)
+            } else {
+                None
             }
-            committed
-                .into_iter()
-                .filter_map(|entry| entry.payload.into_command())
-                .collect()
         } else {
             info!("{} | Rejecting append!", state);
-            vec![]
+            None
         };
 
         let log_length = if accepted {
@@ -221,7 +214,7 @@ impl Follower {
             }),
             StepOutput {
                 msgs: vec![response],
-                committed,
+                commit_len: new_commit_len,
             },
         ))
     }
@@ -672,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn follower_outputs_committed_commands() -> Result<(), LogStorageError> {
+    fn follower_outputs_commit_len_from_leader() -> Result<(), LogStorageError> {
         let (mut raft, _, _) = test_raft(1);
         let now = Instant::now();
 
@@ -711,6 +704,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
 
         // heartbeat tells the follower that all 3 entries are committed
         let heartbeat = || {
@@ -727,7 +721,9 @@ mod tests {
             panic!("node should stay a follower");
         };
         let (new_state, out) = follower.act(&mut raft, heartbeat(), now)?;
+        assert_eq!(out.commit_len, Some(3), "unexpected output: {:?}", out);
 
+        // Raft::run applies it after the step:
         let expected = vec![
             KvCommand::Set {
                 key: "a".to_string(),
@@ -749,9 +745,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        // the noop is committed too, but it is not in the output
-        assert_eq!(out.committed, expected);
-        assert_eq!(raft.commit_len, 3);
+        assert_eq!(raft.commit(3)?, expected);
 
         // same heartbeat again: nothing new is committed
         let NodeRaftState::Follower(follower) = new_state else {
@@ -770,7 +764,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        assert!(out.committed.is_empty(), "unexpected output: {:?}", out);
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
         Ok(())
     }
 
@@ -902,8 +896,9 @@ mod tests {
             vec![noop_entry(2), set_entry(2, "x", "2")]
         );
         // and the state machine must get `x=2`
+        assert_eq!(out.commit_len, Some(2), "unexpected output: {:?}", out);
         assert_eq!(
-            out.committed,
+            raft.commit(2)?,
             vec![KvCommand::Set {
                 key: "x".to_string(),
                 value: "2".to_string(),

@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(raft.log_storage.entries(0)?, vec![noop_entry(term)]);
         // the no-op is sent on the next tick, not right away
         assert!(out.msgs.is_empty());
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         Ok(())
     }
 

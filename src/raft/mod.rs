@@ -118,8 +118,7 @@ pub enum NodeOutput<C> {
 struct StepOutput<C> {
     // messages for other nodes
     msgs: Vec<NodeOutput<C>>,
-    // commands that just became committed, in log order
-    committed: Vec<C>,
+    commit_len: Option<LogIndex>,
 }
 
 // written by hand: #[derive(Default)] would require C: Default
@@ -127,7 +126,7 @@ impl<C> Default for StepOutput<C> {
     fn default() -> Self {
         StepOutput {
             msgs: vec![],
-            committed: vec![],
+            commit_len: None,
         }
     }
 }
@@ -137,7 +136,7 @@ impl<C> StepOutput<C> {
     fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
         StepOutput {
             msgs,
-            committed: vec![],
+            commit_len: None,
         }
     }
 }
@@ -193,7 +192,12 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         } {
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
-            Self::send_output(&self.node_output, &self.committed, output).await?;
+            // read the committed commands only after the log is persisted
+            let commands = match output.commit_len {
+                Some(len) => self.commit(len)?,
+                None => vec![],
+            };
+            Self::send_output(&self.node_output, &self.committed, output.msgs, commands).await?;
             state = new_state;
             self.leader.send_replace(state.leader_id(&self.own_id));
         }
@@ -240,28 +244,33 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         }
     }
 
-    fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError> {
+    /// Returns the newly committed commands excluding noops
+    fn commit(&mut self, len: LogIndex) -> Result<Vec<C>, LogStorageError> {
         let new_commit_len = self.commit_len.max(len);
         let entries = self
             .log_storage
             .entries_range(self.commit_len, new_commit_len)?;
         self.commit_len = new_commit_len;
-        Ok(entries)
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| entry.payload.into_command())
+            .collect())
     }
 
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
         committed: &mpsc::Sender<Vec<C>>,
-        output: StepOutput<C>,
+        msgs: Vec<NodeOutput<C>>,
+        commands: Vec<C>,
     ) -> Result<(), RaftError> {
         // send fails only when the receiver is gone, the channel never reopens - no retry
-        if !output.committed.is_empty() {
+        if !commands.is_empty() {
             committed
-                .send(output.committed)
+                .send(commands)
                 .await
                 .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
-        for msg in output.msgs {
+        for msg in msgs {
             node_output
                 .send(msg)
                 .await
@@ -286,7 +295,7 @@ mod tests {
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
-    use crate::raft::test_utils::{TEST_TIMEOUTS, test_raft};
+    use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);
@@ -468,6 +477,36 @@ mod tests {
                 granted: false,
             }))] if &**recipient == "node2" && &**sender == "node0"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn commit_returns_new_commands_without_noops() -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        raft.log_storage.append(set_entry(1, "b", "2"))?;
+
+        // the no-op is committed too, but it is not a command
+        assert_eq!(
+            raft.commit(2)?,
+            vec![KvCommand::Set {
+                key: "a".to_string(),
+                value: "1".to_string(),
+            }]
+        );
+        // a smaller length does not move the commit back
+        assert!(raft.commit(1)?.is_empty());
+        assert_eq!(raft.commit_len, 2);
+        // only the entries after the old commit length
+        assert_eq!(
+            raft.commit(3)?,
+            vec![KvCommand::Set {
+                key: "b".to_string(),
+                value: "2".to_string(),
+            }]
+        );
+        assert_eq!(raft.commit_len, 3);
         Ok(())
     }
 }

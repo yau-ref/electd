@@ -86,12 +86,12 @@ impl Leader {
                     // a late reply to an older request must not lower it
                     *acked = (*acked).max(log_length);
                 }
-                let committed = self.commit_log(raft)?;
+                let commit_len = self.new_commit_len(raft)?;
                 Ok((
                     NodeRaftState::Leader(self),
                     StepOutput {
                         msgs: vec![],
-                        committed,
+                        commit_len,
                     },
                 ))
             }
@@ -150,11 +150,10 @@ impl Leader {
         }))
     }
 
-    /// Commits what a majority has and returns the newly committed commands.
-    fn commit_log<C: Command, S: LogStorage<C>>(
+    fn new_commit_len<C: Command, S: LogStorage<C>>(
         &self,
-        raft: &mut Raft<C, S>,
-    ) -> Result<Vec<C>, LogStorageError> {
+        raft: &Raft<C, S>,
+    ) -> Result<Option<LogIndex>, LogStorageError> {
         let mut lengths: Vec<_> = self.acked_length.values().copied().collect();
         lengths.push(raft.log_storage.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
@@ -169,14 +168,9 @@ impl Leader {
             && raft.log_storage.prefix_term(majority_len)? == Some(self.term)
         {
             info!("{} | Comitting! {}", self, majority_len);
-            let committed: Vec<C> = raft
-                .commit(majority_len)?
-                .into_iter()
-                .filter_map(|entry| entry.payload.into_command())
-                .collect();
-            Ok(committed)
+            Ok(Some(majority_len))
         } else {
-            Ok(vec![])
+            Ok(None)
         }
     }
 
@@ -230,7 +224,7 @@ mod tests {
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         // a new leader has the same sent_length (its log length) for all peers,
         // so it sends one heartbeat to all of them, without the log
         assert!(
@@ -320,7 +314,7 @@ mod tests {
         let leader = expect_leader(new_state);
         assert_eq!(leader.term, term);
         assert!(out.msgs.is_empty());
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         assert_eq!(leader.sent_length.get("node1"), Some(&3));
         // other peers keep their value
         assert_eq!(leader.sent_length.get("node2"), Some(&0));
@@ -338,7 +332,7 @@ mod tests {
 
         let leader = expect_leader(new_state);
         assert!(out.msgs.is_empty());
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         assert_eq!(leader.sent_length.get("node1"), Some(&3));
         assert_eq!(leader.sent_length.get("node2"), Some(&1));
         Ok(())
@@ -364,9 +358,9 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
 
         // node2 accepts with an empty log: only the leader has the entries,
@@ -382,11 +376,10 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.commit_len, 0);
 
         // the leader steps back for node1, but node1 has confirmed nothing
         let leader = expect_leader(new_state);
@@ -429,7 +422,7 @@ mod tests {
         // the leader jumps back to node1's log_length, not just one entry back
         let leader = expect_leader(new_state);
         assert_eq!(leader.sent_length.get("node1"), Some(&0));
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         // and resends the whole log to node1 only
         assert!(
             matches!(
@@ -517,11 +510,10 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.commit_len, 0);
 
         // the reply is ignored: the leader has not changed
         assert_eq!(
@@ -554,14 +546,13 @@ mod tests {
                 Instant::now(),
             )?;
             assert!(
-                out.committed.is_empty(),
-                "unexpected committed: {:?}",
-                out.committed
+                out.commit_len.is_none(),
+                "unexpected commit_len: {:?}",
+                out.commit_len
             );
             leader = expect_leader(new_state);
         }
 
-        assert_eq!(raft.commit_len, 0);
         // only the peers from the config are tracked, and nothing changed for them
         assert_eq!(
             leader,
@@ -571,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn leader_outputs_committed_commands_on_majority() -> Result<(), LogStorageError> {
+    fn leader_outputs_commit_len_on_majority() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(noop_entry(term))?;
@@ -589,7 +580,11 @@ mod tests {
             }),
             Instant::now(),
         )?;
+        assert_eq!(out.commit_len, Some(3));
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
 
+        // Raft::run applies it after the step, like this.
+        // The noop is committed too, but it is not a command
         let expected = vec![
             KvCommand::Set {
                 key: "a".to_string(),
@@ -600,10 +595,7 @@ mod tests {
                 value: "2".to_string(),
             },
         ];
-        // the noop is committed too, but it is not in the output
-        assert_eq!(out.committed, expected);
-        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert_eq!(raft.commit_len, 3);
+        assert_eq!(raft.commit(3)?, expected);
 
         // node2 catches up, but nothing new gets committed
         let (_, out) = expect_leader(new_state).act(
@@ -619,9 +611,9 @@ mod tests {
 
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
         assert_eq!(raft.commit_len, 3);
         Ok(())
@@ -650,11 +642,10 @@ mod tests {
 
         // the leader and node1 are 2 of 5 nodes, that is not a majority
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.commit_len, 0);
         Ok(())
     }
 
@@ -769,7 +760,7 @@ mod tests {
             NodeRaftState::Follower(Follower::new(term + 1, now))
         );
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         Ok(())
     }
 

@@ -6,6 +6,7 @@ mod follower;
 mod leader;
 pub mod log_storage;
 mod messages;
+mod output;
 mod state;
 #[cfg(test)]
 mod test_utils;
@@ -15,6 +16,7 @@ mod types;
 pub use entry::{Entry, Payload};
 pub use error::{RaftError, TimeoutsError};
 pub use messages::{AppendRequest, RaftMsg};
+pub use output::NodeOutput;
 pub use timeouts::Timeouts;
 pub use types::{Command, Committed, LogIndex, NodeId, Term};
 
@@ -23,6 +25,7 @@ use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
 use log_storage::{LogStorage, LogStorageError};
+use output::StepOutput;
 use state::NodeRaftState;
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
@@ -47,40 +50,6 @@ pub struct PeerChannels<C> {
     pub inbox: BoxStream<'static, RaftMsg<C>>,
     /// Messages for other nodes
     pub outbox: mpsc::Sender<NodeOutput<C>>,
-}
-
-#[derive(Debug)]
-pub enum NodeOutput<C> {
-    All(RaftMsg<C>),
-    One((NodeId, RaftMsg<C>)),
-}
-
-/// What a single step of Raft produced.
-#[derive(Debug)]
-struct StepOutput<C> {
-    // messages for other nodes
-    msgs: Vec<NodeOutput<C>>,
-    commit_len: Option<LogIndex>,
-}
-
-// written by hand: #[derive(Default)] would require C: Default
-impl<C> Default for StepOutput<C> {
-    fn default() -> Self {
-        StepOutput {
-            msgs: vec![],
-            commit_len: None,
-        }
-    }
-}
-
-impl<C> StepOutput<C> {
-    /// Output with messages only, nothing committed.
-    fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
-        StepOutput {
-            msgs,
-            commit_len: None,
-        }
-    }
 }
 
 type EventStream<C> = BoxStream<'static, Event<C>>;

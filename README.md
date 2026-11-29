@@ -55,10 +55,9 @@ Find more examples bellow.
   The test cluster uses this to deliver messages by hand and split the network at any point.
 - **One event loop.** Ticks, messages from peers and client commands are merged into one stream.
   Raft handles them one at a time, so it needs no locks.
-- **Persistance.** After each event, the term, the vote and new log entries are saved to disk.
-  Only then does the node send messages or commit entries.
-- **Each role owns its data.** The three roles are separate types in one enum.
-  A role change consumes the old role, so old data cannot leak into the new one.
+- **Persistence.** After each event, the node saves its term, vote and new log entries to disk
+  before it sends any messages or commits any entries.
+- **Each role owns its data.** The three roles are separate types - old data cannot leak into the new one.
 - **Replaceable parts.** Raft, the transport and the state machine output talk to each other
   through Tokio `mpsc` channels.
   The transport and the state machine are pluggable: `Node::new` takes any `Transport`

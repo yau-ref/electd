@@ -20,7 +20,6 @@ const PERSISTENT_STATE_KEY: &[u8] = b"persistent_state"; // vote and term
 pub struct RocksDbLogStorage<C> {
     db: Arc<DB>,
     log_length: LogIndex,
-    committed_length: LogIndex,
     persistent_state: PersistentState,
     dirty: bool,
     _command: PhantomData<C>, // to make compiler happy
@@ -60,7 +59,6 @@ impl<C: Command> RocksDbLogStorage<C> {
         Ok(Self {
             db: Arc::new(db),
             log_length,
-            committed_length: 0,
             persistent_state,
             dirty: false,
             _command: PhantomData,
@@ -114,43 +112,6 @@ impl<C: Command> RocksDbLogStorage<C> {
         bytes
             .ok_or(LogStorageError::MissingEntry { index })
             .map(Some)
-    }
-
-    fn entries_range(
-        &self,
-        from_index: LogIndex,
-        to_index: LogIndex,
-    ) -> Result<Vec<Entry<C>>, LogStorageError> {
-        let to = to_index.min(self.len());
-        if from_index >= to {
-            return Ok(vec![]);
-        }
-
-        let mut opts = ReadOptions::default();
-        opts.set_iterate_upper_bound(key(to));
-
-        let mut iter = self.db.raw_iterator_opt(opts);
-        iter.seek(key(from_index));
-
-        let mut entries = Vec::with_capacity((to - from_index) as usize);
-        // keys come in order, so each key must be the next index: a different key means a gap
-        let mut index = from_index;
-        while let Some((key, value)) = iter.item() {
-            if index_from_key(key)? != index {
-                return Err(LogStorageError::MissingEntry { index });
-            }
-            entries.push(Self::decode_entry(index, value)?);
-            index += 1;
-            iter.next();
-        }
-        // the iterator stops on a read error too, this tells the two cases apart
-        iter.status()
-            .map_err(|err| LogStorageError::Backend(err.into()))?;
-        // the iterator ended early: the entries at the end of the range are missing
-        if index < to {
-            return Err(LogStorageError::MissingEntry { index });
-        }
-        Ok(entries)
     }
 
     async fn sync_wal(db: Arc<DB>) -> Result<(), LogStorageError> {
@@ -210,6 +171,43 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
         self.entries_range(from_index, LogIndex::MAX)
     }
 
+    fn entries_range(
+        &self,
+        from_index: LogIndex,
+        to_index: LogIndex,
+    ) -> Result<Vec<Entry<C>>, LogStorageError> {
+        let to = to_index.min(self.len());
+        if from_index >= to {
+            return Ok(vec![]);
+        }
+
+        let mut opts = ReadOptions::default();
+        opts.set_iterate_upper_bound(key(to));
+
+        let mut iter = self.db.raw_iterator_opt(opts);
+        iter.seek(key(from_index));
+
+        let mut entries = Vec::with_capacity((to - from_index) as usize);
+        // keys come in order, so each key must be the next index: a different key means a gap
+        let mut index = from_index;
+        while let Some((key, value)) = iter.item() {
+            if index_from_key(key)? != index {
+                return Err(LogStorageError::MissingEntry { index });
+            }
+            entries.push(Self::decode_entry(index, value)?);
+            index += 1;
+            iter.next();
+        }
+        // the iterator stops on a read error too, this tells the two cases apart
+        iter.status()
+            .map_err(|err| LogStorageError::Backend(err.into()))?;
+        // the iterator ended early: the entries at the end of the range are missing
+        if index < to {
+            return Err(LogStorageError::MissingEntry { index });
+        }
+        Ok(entries)
+    }
+
     fn len(&self) -> LogIndex {
         self.log_length
     }
@@ -227,18 +225,6 @@ impl<C: Command> LogStorage<C> for RocksDbLogStorage<C> {
                     })
             })
             .transpose()
-    }
-
-    fn commit(&mut self, length: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError> {
-        let new_committed = self.committed_length.max(length);
-        // read first, so a failed read does not move the commit index
-        let entries = self.entries_range(self.committed_length, new_committed)?;
-        self.committed_length = new_committed;
-        Ok(entries)
-    }
-
-    fn committed(&self) -> LogIndex {
-        self.committed_length
     }
 
     fn persistent_state(&self) -> &PersistentState {
@@ -363,7 +349,6 @@ mod tests {
             let mut storage = open(&dir)?;
             append_all(&mut storage, &entries)?;
             storage.truncate(4)?;
-            storage.commit(2)?;
             storage.persist().await?;
             // dropped here: RocksDB locks the directory while it is open
         }
@@ -372,22 +357,21 @@ mod tests {
 
         assert_eq!(storage.len(), 4);
         assert_eq!(storage.entries(0)?, entries[..4].to_vec());
-        // commit length is not stored
-        assert_eq!(storage.committed(), 0);
         Ok(())
     }
 
     #[test]
-    fn commit_returns_newly_committed_entries() -> Result<(), LogStorageError> {
+    fn entries_range_stops_at_end_of_log() -> Result<(), LogStorageError> {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = open(&dir)?;
         let entries = test_entries(5);
         append_all(&mut storage, &entries)?;
 
-        assert_eq!(storage.commit(2)?, entries[..2].to_vec());
-        assert_eq!(storage.commit(4)?, entries[2..4].to_vec());
-        assert!(storage.commit(3)?.is_empty());
-        assert_eq!(storage.committed(), 4);
+        assert_eq!(storage.entries_range(1, 3)?, entries[1..3].to_vec());
+        // past the end of the log
+        assert_eq!(storage.entries_range(3, 10)?, entries[3..].to_vec());
+        // an empty range
+        assert!(storage.entries_range(4, 2)?.is_empty());
         Ok(())
     }
 

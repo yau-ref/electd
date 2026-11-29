@@ -3,11 +3,10 @@ use std::time::Instant;
 use log::info;
 
 use super::candidate::Candidate;
-use super::log_storage::{LogStorage, LogStorageError};
+use super::context::Context;
+use super::log_storage::LogStorageError;
 use super::state::NodeRaftState;
-use super::{
-    AppendRequest, Command, Entry, Event, NodeId, NodeOutput, Raft, RaftMsg, StepOutput, Term,
-};
+use super::{AppendRequest, Command, Entry, Event, NodeId, NodeOutput, RaftMsg, StepOutput, Term};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Follower {
@@ -27,28 +26,28 @@ impl Follower {
         }
     }
 
-    pub(super) fn act<C: Command, S: LogStorage<C>>(
+    pub(super) fn act<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        mut ctx: Context<'_, C>,
         event: Event<C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         match event {
-            Event::Tick => self.on_tick(raft, now),
+            Event::Tick => self.on_tick(&ctx, now),
             Event::Msg(RaftMsg::VoteRequest {
                 term: suggested_term,
                 candidate_id,
                 log_length,
                 log_term,
             }) => self.on_vote_request(
-                raft,
+                &ctx,
                 suggested_term,
                 candidate_id,
                 now,
                 log_length,
                 log_term,
             ),
-            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(raft, req, now),
+            Event::Msg(RaftMsg::AppendRequest(req)) => self.on_append_request(&mut ctx, req, now),
             Event::Msg(_) => Ok((NodeRaftState::Follower(self), StepOutput::default())),
             Event::Command(cmd) => {
                 info!("{} | Received cmd {:?}", self, cmd);
@@ -57,24 +56,24 @@ impl Follower {
         }
     }
 
-    fn on_tick<C: Command, S: LogStorage<C>>(
+    fn on_tick<C: Command>(
         self,
-        raft: &Raft<C, S>,
+        ctx: &Context<'_, C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        if now - self.last_heartbeat > raft.timeouts.election {
+        if now - self.last_heartbeat > ctx.timeouts.election {
             let new_term = self.term + 1;
             info!(
                 "{} | No leader for too long, starting election, term = {}",
                 self, new_term
             );
-            let log_length = raft.log_storage.len();
-            let log_term = raft.log_storage.prefix_term(log_length)?.unwrap_or(0);
+            let log_length = ctx.log.len();
+            let log_term = ctx.log.prefix_term(log_length)?.unwrap_or(0);
             Ok((
-                NodeRaftState::Candidate(Candidate::new(new_term, &raft.own_id, now)),
+                NodeRaftState::Candidate(Candidate::new(new_term, ctx.own_id, now)),
                 StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
                     term: new_term,
-                    candidate_id: raft.own_id.clone(),
+                    candidate_id: ctx.own_id.clone(),
                     log_length,
                     log_term,
                 })]),
@@ -84,9 +83,9 @@ impl Follower {
         }
     }
 
-    fn on_vote_request<C: Command, S: LogStorage<C>>(
+    fn on_vote_request<C: Command>(
         self,
-        raft: &Raft<C, S>,
+        ctx: &Context<'_, C>,
         suggested_term: Term,
         candidate_id: NodeId,
         now: Instant,
@@ -100,8 +99,8 @@ impl Follower {
         };
         let term = suggested_term.max(self.term);
 
-        let local_log_length = raft.log_storage.len();
-        let local_log_term = raft.log_storage.prefix_term(local_log_length)?.unwrap_or(0);
+        let local_log_length = ctx.log.len();
+        let local_log_term = ctx.log.prefix_term(local_log_length)?.unwrap_or(0);
         let log_ok = log_term > local_log_term
             || (log_term == local_log_term && log_length >= local_log_length);
 
@@ -118,7 +117,7 @@ impl Follower {
         let response = NodeOutput::One((
             candidate_id,
             RaftMsg::VoteResponse {
-                sender: raft.own_id.clone(),
+                sender: ctx.own_id.clone(),
                 term,
                 granted: agreed,
             },
@@ -136,9 +135,9 @@ impl Follower {
         ))
     }
 
-    fn on_append_request<C: Command, S: LogStorage<C>>(
+    fn on_append_request<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
         req: AppendRequest<C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
@@ -165,9 +164,9 @@ impl Follower {
             state.leader_id = Some(sender.clone());
         }
 
-        let local_log_prefix_term = raft.log_storage.prefix_term(log_prefix_len)?.unwrap_or(0);
+        let local_log_prefix_term = ctx.log.prefix_term(log_prefix_len)?.unwrap_or(0);
 
-        let log_ok = (raft.log_storage.len() >= log_prefix_len)
+        let log_ok = (ctx.log.len() >= log_prefix_len)
             && (log_prefix_len == 0 || local_log_prefix_term == log_prefix_term);
 
         let accepted = sender_term == state.term && log_ok;
@@ -175,40 +174,29 @@ impl Follower {
         // if accepted this part of followers log matches leaders log
         let matched_len = log_prefix_len + log_entries.len() as u64;
 
-        let committed = if accepted {
-            state.append_entries(raft, log_prefix_len, log_entries)?;
+        let new_commit_len = if accepted {
+            state.append_entries(ctx, log_prefix_len, log_entries)?;
             // only commit what we know matches the leaders log
             let commit_to = commit_len.min(matched_len);
-            let committed = raft.log_storage.commit(commit_to)?;
-            if !committed.is_empty() {
-                info!(
-                    "{} | Committed {} entries, committed length = {}",
-                    state,
-                    committed.len(),
-                    raft.log_storage.committed()
-                );
+            if commit_to > ctx.commit_len {
+                info!("{} | Committing up to {}", state, commit_to);
+                Some(commit_to)
+            } else {
+                None
             }
-            committed
-                .into_iter()
-                .filter_map(|entry| entry.payload.into_command())
-                .collect()
         } else {
             info!("{} | Rejecting append!", state);
-            vec![]
+            None
         };
 
-        let log_length = if accepted {
-            matched_len
-        } else {
-            raft.log_storage.len()
-        };
+        let log_length = if accepted { matched_len } else { ctx.log.len() };
         let response = NodeOutput::One((
             sender,
             RaftMsg::AppendResponse {
                 // our own term, so an old leader can see that it's old
                 term: state.term,
                 accepted,
-                sender: raft.own_id.clone(),
+                sender: ctx.own_id.clone(),
                 log_length,
             },
         ));
@@ -221,37 +209,37 @@ impl Follower {
             }),
             StepOutput {
                 msgs: vec![response],
-                committed,
+                commit_len: new_commit_len,
             },
         ))
     }
 
-    fn append_entries<C: Command, S: LogStorage<C>>(
+    fn append_entries<C: Command>(
         &self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
         log_prefix_len: u64,
         log_entries: Vec<Entry<C>>,
     ) -> Result<(), LogStorageError> {
         if log_entries.is_empty() {
             return Ok(());
         }
-        let log_len = raft.log_storage.len();
+        let log_len = ctx.log.len();
         let suffix_len = log_entries.len() as u64;
         if log_len > log_prefix_len {
             let last_common = log_len.min(log_prefix_len + suffix_len) - 1;
             let sent_term = log_entries[(last_common - log_prefix_len) as usize].term;
-            if raft.log_storage.term(last_common)? != Some(sent_term) {
+            if ctx.log.term(last_common)? != Some(sent_term) {
                 info!(
                     "{} | truncating log of len {} to {}",
                     self, log_len, log_prefix_len
                 );
-                raft.log_storage.truncate(log_prefix_len)?;
+                ctx.log.truncate(log_prefix_len)?;
             }
         }
         // skip the sent entries the follower already has
-        let already_have = raft.log_storage.len() - log_prefix_len;
+        let already_have = ctx.log.len() - log_prefix_len;
         for entry in log_entries.into_iter().skip(already_have as usize) {
-            raft.log_storage.append(entry)?;
+            ctx.log.append(entry)?;
         }
         Ok(())
     }
@@ -267,7 +255,7 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg};
+    use crate::raft::{AppendRequest, Committed, Event, NodeOutput, RaftMsg};
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() -> Result<(), LogStorageError> {
@@ -281,7 +269,7 @@ mod tests {
             leader_id: Some("node1".into()),
             voted_for: None,
         }
-        .act(&mut raft, Event::Tick, now)?;
+        .act(raft.ctx(), Event::Tick, now)?;
 
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.msgs.is_empty());
@@ -294,7 +282,7 @@ mod tests {
             leader_id: Some("node1".into()),
             voted_for: None,
         }
-        .act(&mut raft, Event::Tick, now)?;
+        .act(raft.ctx(), Event::Tick, now)?;
 
         assert!(matches!(
             new_state,
@@ -324,7 +312,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node1".into(),
@@ -357,7 +345,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 0,
                 candidate_id: "node1".into(),
@@ -391,7 +379,7 @@ mod tests {
             voted_for: Some("node1".into()),
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 1,
                 candidate_id: "node2".into(),
@@ -425,7 +413,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
                 candidate_id: "node1".into(),
@@ -461,7 +449,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
                 candidate_id: "node1".into(),
@@ -497,7 +485,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 term: 3,
                 candidate_id: "node1".into(),
@@ -531,7 +519,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -560,7 +548,7 @@ mod tests {
             panic!("node should stay a follower");
         };
         let (_, out) = follower.act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -604,7 +592,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -646,7 +634,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -672,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn follower_outputs_committed_commands() -> Result<(), LogStorageError> {
+    fn follower_outputs_commit_len_from_leader() -> Result<(), LogStorageError> {
         let (mut raft, _, _) = test_raft(1);
         let now = Instant::now();
 
@@ -684,7 +672,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -711,6 +699,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
 
         // heartbeat tells the follower that all 3 entries are committed
         let heartbeat = || {
@@ -726,8 +715,10 @@ mod tests {
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };
-        let (new_state, out) = follower.act(&mut raft, heartbeat(), now)?;
+        let (new_state, out) = follower.act(raft.ctx(), heartbeat(), now)?;
+        assert_eq!(out.commit_len, Some(3), "unexpected output: {:?}", out);
 
+        // Raft::run applies it after the step:
         let expected = vec![
             KvCommand::Set {
                 key: "a".to_string(),
@@ -749,15 +740,19 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        // the noop is committed too, but it is not in the output
-        assert_eq!(out.committed, expected);
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: expected,
+            })
+        );
 
         // same heartbeat again: nothing new is committed
         let NodeRaftState::Follower(follower) = new_state else {
             panic!("node should stay a follower");
         };
-        let (_, out) = follower.act(&mut raft, heartbeat(), now)?;
+        let (_, out) = follower.act(raft.ctx(), heartbeat(), now)?;
 
         assert!(
             matches!(
@@ -770,7 +765,7 @@ mod tests {
             "unexpected output: {:?}",
             out
         );
-        assert!(out.committed.is_empty(), "unexpected output: {:?}", out);
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
         Ok(())
     }
 
@@ -788,7 +783,7 @@ mod tests {
             voted_for: Some("node2".into()),
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -834,7 +829,7 @@ mod tests {
             voted_for: None,
         }
         .act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: 1,
@@ -865,6 +860,108 @@ mod tests {
             panic!("node should stay a follower");
         };
         assert_eq!(follower.leader_id, Some("node2".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn follower_outputs_new_entries_that_replace_uncommitted_ones_after_restart()
+    -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(2);
+        // this node was the leader of term 1. It appended its no-op and `x=1`,
+        // then crashed before it sent them, so they were never committed
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "x", "1"))?;
+        // the node restarts: its state machine applied nothing, so commit_len stays 0.
+        // Starting from the log length instead would skip `x=2` below
+
+        // meanwhile node1 became the leader of term 2 and committed `x=2` with node2
+        let now = Instant::now();
+        let (_, out) = Follower::new(1, now).act(
+            raft.ctx(),
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 2,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 2,
+                log_entries: vec![noop_entry(2), set_entry(2, "x", "2")],
+            })),
+            now,
+        )?;
+
+        // the follower replaces its uncommitted entries with the leader's ones
+        assert_eq!(
+            raft.log_storage.entries(0)?,
+            vec![noop_entry(2), set_entry(2, "x", "2")]
+        );
+        // and the state machine must get `x=2`
+        assert_eq!(out.commit_len, Some(2), "unexpected output: {:?}", out);
+        assert_eq!(
+            raft.commit(2)?,
+            Some(Committed {
+                commit_len: 2,
+                commands: vec![KvCommand::Set {
+                    key: "x".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn follower_does_not_commit_applied_entries_again_after_restart() -> Result<(), LogStorageError>
+    {
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        // the node restarts, its state machine has applied both entries,
+        // so Raft::new gets commit_len = 2
+        raft.commit_len = 2;
+        let now = Instant::now();
+
+        // a heartbeat from the leader that has committed the same 2 entries
+        let (new_state, out) = Follower::new(1, now).act(
+            raft.ctx(),
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 2,
+                log_prefix_term: 1,
+                commit_len: 2,
+                log_entries: vec![],
+            })),
+            now,
+        )?;
+        assert_eq!(out.commit_len, None, "unexpected output: {:?}", out);
+
+        // a new entry gets committed: only it goes to the state machine
+        let NodeRaftState::Follower(follower) = new_state else {
+            panic!("node should stay a follower");
+        };
+        let (_, out) = follower.act(
+            raft.ctx(),
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 2,
+                log_prefix_term: 1,
+                commit_len: 3,
+                log_entries: vec![set_entry(1, "b", "2")],
+            })),
+            now,
+        )?;
+        assert_eq!(out.commit_len, Some(3), "unexpected output: {:?}", out);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: vec![KvCommand::Set {
+                    key: "b".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
+        );
         Ok(())
     }
 }

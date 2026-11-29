@@ -3,11 +3,12 @@ use std::time::Instant;
 
 use log::{debug, info, warn};
 
+use super::context::Context;
 use super::follower::Follower;
-use super::log_storage::{LogStorage, LogStorageError};
+use super::log_storage::LogStorageError;
 use super::state::NodeRaftState;
 use super::{
-    AppendRequest, Command, Entry, Event, LogIndex, NodeId, NodeOutput, Payload, Raft, RaftMsg,
+    AppendRequest, Command, Entry, Event, LogIndex, NodeId, NodeOutput, Payload, RaftMsg,
     StepOutput, Term,
 };
 
@@ -30,9 +31,9 @@ impl Leader {
         }
     }
 
-    pub(super) fn act<C: Command, S: LogStorage<C>>(
+    pub(super) fn act<C: Command>(
         mut self,
-        raft: &mut Raft<C, S>,
+        mut ctx: Context<'_, C>,
         event: Event<C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
@@ -44,11 +45,11 @@ impl Leader {
                 "{} | Found newer term {}, I'm not a leader anymore",
                 self, new_term
             );
-            return Follower::new(new_term, now).act(raft, event, now);
+            return Follower::new(new_term, now).act(ctx, event, now);
         }
 
         match event {
-            Event::Tick => self.on_tick(raft),
+            Event::Tick => self.on_tick(&mut ctx),
             Event::Msg(RaftMsg::AppendResponse {
                 sender,
                 term,
@@ -75,7 +76,7 @@ impl Leader {
                         "AppendResponse rejected by {}, resending from {}",
                         sender, new_length
                     );
-                    let request = self.append_request(raft, new_length)?;
+                    let request = self.append_request(&ctx, new_length)?;
                     return Ok((
                         NodeRaftState::Leader(self),
                         StepOutput::msgs(vec![NodeOutput::One((sender, request))]),
@@ -86,37 +87,37 @@ impl Leader {
                     // a late reply to an older request must not lower it
                     *acked = (*acked).max(log_length);
                 }
-                let committed = self.commit_log(raft)?;
+                let commit_len = self.new_commit_len(&ctx)?;
                 Ok((
                     NodeRaftState::Leader(self),
                     StepOutput {
                         msgs: vec![],
-                        committed,
+                        commit_len,
                     },
                 ))
             }
             Event::Msg(_) => Ok((NodeRaftState::Leader(self), StepOutput::default())),
-            Event::Command(cmd) => self.on_command(raft, cmd),
+            Event::Command(cmd) => self.on_command(&mut ctx, cmd),
         }
     }
 
-    fn on_tick<C: Command, S: LogStorage<C>>(
+    fn on_tick<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        let msgs = self.replicate_log(raft)?;
+        let msgs = self.replicate_log(ctx)?;
         Ok((NodeRaftState::Leader(self), StepOutput::msgs(msgs)))
     }
 
-    fn replicate_log<C: Command, S: LogStorage<C>>(
+    fn replicate_log<C: Command>(
         &self,
-        raft: &Raft<C, S>,
+        ctx: &Context<'_, C>,
     ) -> Result<Vec<NodeOutput<C>>, LogStorageError> {
         let mut lengths = self.sent_length.values();
         if let Some(&first) = lengths.next()
             && lengths.all(|&log_length| log_length == first)
         {
-            return Ok(vec![NodeOutput::All(self.append_request(raft, first)?)]);
+            return Ok(vec![NodeOutput::All(self.append_request(ctx, first)?)]);
         }
 
         // todo: if follower lags too much need to send smaller portions instead of a whole log
@@ -128,35 +129,34 @@ impl Leader {
         self.sent_length
             .iter()
             .map(|(peer_id, &log_length)| {
-                self.append_request(raft, log_length)
+                self.append_request(ctx, log_length)
                     .map(|request| NodeOutput::One((peer_id.clone(), request)))
             })
             .collect()
     }
 
-    fn append_request<C: Command, S: LogStorage<C>>(
+    fn append_request<C: Command>(
         &self,
-        raft: &Raft<C, S>,
+        ctx: &Context<'_, C>,
         sent_length: LogIndex,
     ) -> Result<RaftMsg<C>, LogStorageError> {
-        let log_prefix_len = sent_length.min(raft.log_storage.len());
+        let log_prefix_len = sent_length.min(ctx.log.len());
         Ok(RaftMsg::AppendRequest(AppendRequest {
-            leader_id: raft.own_id.clone(),
+            leader_id: ctx.own_id.clone(),
             term: self.term,
             log_prefix_len,
-            log_prefix_term: raft.log_storage.prefix_term(log_prefix_len)?.unwrap_or(0),
-            commit_len: raft.log_storage.committed(),
-            log_entries: raft.log_storage.entries(log_prefix_len)?,
+            log_prefix_term: ctx.log.prefix_term(log_prefix_len)?.unwrap_or(0),
+            commit_len: ctx.commit_len,
+            log_entries: ctx.log.entries(log_prefix_len)?,
         }))
     }
 
-    /// Commits what a majority has and returns the newly committed commands.
-    fn commit_log<C: Command, S: LogStorage<C>>(
+    fn new_commit_len<C: Command>(
         &self,
-        raft: &mut Raft<C, S>,
-    ) -> Result<Vec<C>, LogStorageError> {
+        ctx: &Context<'_, C>,
+    ) -> Result<Option<LogIndex>, LogStorageError> {
         let mut lengths: Vec<_> = self.acked_length.values().copied().collect();
-        lengths.push(raft.log_storage.len()); // need to check leaders own log too
+        lengths.push(ctx.log.len()); // need to check leaders own log too
         lengths.sort_unstable_by(|a, b| b.cmp(a));
 
         // value at index n/2 is held by at least n/2 + 1 nodes
@@ -165,34 +165,26 @@ impl Leader {
         // only commit entries from the current term.
         // entries from earlier terms get committed automatically
         // when (if) messages from current term get committed
-        if majority_len > raft.log_storage.committed()
-            && raft.log_storage.prefix_term(majority_len)? == Some(self.term)
-        {
+        if majority_len > ctx.commit_len && ctx.log.prefix_term(majority_len)? == Some(self.term) {
             info!("{} | Comitting! {}", self, majority_len);
-            let committed: Vec<C> = raft
-                .log_storage
-                .commit(majority_len)?
-                .into_iter()
-                .filter_map(|entry| entry.payload.into_command())
-                .collect();
-            Ok(committed)
+            Ok(Some(majority_len))
         } else {
-            Ok(vec![])
+            Ok(None)
         }
     }
 
-    fn on_command<C: Command, S: LogStorage<C>>(
+    fn on_command<C: Command>(
         self,
-        raft: &mut Raft<C, S>,
+        ctx: &mut Context<'_, C>,
         cmd: C,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         let entry = Entry {
             term: self.term,
             payload: Payload::Command(cmd),
         };
-        raft.log_storage.append(entry)?;
+        ctx.log.append(entry)?;
 
-        let msgs = self.replicate_log(raft)?;
+        let msgs = self.replicate_log(ctx)?;
         Ok((NodeRaftState::Leader(self), StepOutput::msgs(msgs)))
     }
 }
@@ -207,7 +199,7 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
-    use crate::raft::{AppendRequest, Event, NodeId, NodeOutput, RaftMsg};
+    use crate::raft::{AppendRequest, Committed, Event, NodeId, NodeOutput, RaftMsg};
 
     fn expect_leader(state: NodeRaftState) -> Leader {
         match state {
@@ -225,13 +217,13 @@ mod tests {
         raft.log_storage.append(noop_entry(term))?;
 
         let leader = Leader::new(term, &raft.peers, raft.log_storage.len());
-        let (new_state, out) = leader.act(&mut raft, Event::Tick, Instant::now())?;
+        let (new_state, out) = leader.act(raft.ctx(), Event::Tick, Instant::now())?;
         let expected_state =
             NodeRaftState::Leader(Leader::new(term, &raft.peers, raft.log_storage.len()));
         // stay in leader state
         assert_eq!(new_state, expected_state);
         // nothing new is committed on a tick
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         // a new leader has the same sent_length (its log length) for all peers,
         // so it sends one heartbeat to all of them, without the log
         assert!(
@@ -265,7 +257,7 @@ mod tests {
         // node1 has only the first entry and rejects the first heartbeat,
         // node2 has not replied yet
         let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -275,7 +267,7 @@ mod tests {
             Instant::now(),
         )?;
 
-        let (_, out) = expect_leader(new_state).act(&mut raft, Event::Tick, Instant::now())?;
+        let (_, out) = expect_leader(new_state).act(raft.ctx(), Event::Tick, Instant::now())?;
 
         assert_eq!(out.msgs.len(), 2, "unexpected msgs: {:?}", out.msgs);
 
@@ -308,7 +300,7 @@ mod tests {
         let (mut raft, _, _) = test_raft(2);
 
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -321,13 +313,13 @@ mod tests {
         let leader = expect_leader(new_state);
         assert_eq!(leader.term, term);
         assert!(out.msgs.is_empty());
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         assert_eq!(leader.sent_length.get("node1"), Some(&3));
         // other peers keep their value
         assert_eq!(leader.sent_length.get("node2"), Some(&0));
 
         let (new_state, out) = leader.act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node2".into(),
                 term,
@@ -339,7 +331,7 @@ mod tests {
 
         let leader = expect_leader(new_state);
         assert!(out.msgs.is_empty());
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         assert_eq!(leader.sent_length.get("node1"), Some(&3));
         assert_eq!(leader.sent_length.get("node2"), Some(&1));
         Ok(())
@@ -355,7 +347,7 @@ mod tests {
         // node1 rejects: its log_length says nothing about matching entries,
         // so it must not count towards a commit
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -365,15 +357,15 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
 
         // node2 accepts with an empty log: only the leader has the entries,
         // that is not a majority of 3 nodes
         let (new_state, out) = expect_leader(new_state).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node2".into(),
                 term,
@@ -383,11 +375,10 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.log_storage.committed(), 0);
 
         // the leader steps back for node1, but node1 has confirmed nothing
         let leader = expect_leader(new_state);
@@ -405,7 +396,7 @@ mod tests {
 
         // node1 has both entries
         let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -417,7 +408,7 @@ mod tests {
 
         // node1 restarts with an empty log and rejects the next request
         let (new_state, out) = expect_leader(new_state).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -430,7 +421,7 @@ mod tests {
         // the leader jumps back to node1's log_length, not just one entry back
         let leader = expect_leader(new_state);
         assert_eq!(leader.sent_length.get("node1"), Some(&0));
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         // and resends the whole log to node1 only
         assert!(
             matches!(
@@ -457,7 +448,7 @@ mod tests {
 
         // node1 accepted 2 entries
         let (new_state, _) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -469,7 +460,7 @@ mod tests {
 
         // node1 has a long log, but the entries do not match at the prefix
         let (new_state, out) = expect_leader(new_state).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -508,7 +499,7 @@ mod tests {
         // a late reply to a request this node sent as leader of term 1:
         // it was checked against the log as it was back then
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term: term - 1,
@@ -518,11 +509,10 @@ mod tests {
             Instant::now(),
         )?;
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.log_storage.committed(), 0);
 
         // the reply is ignored: the leader has not changed
         assert_eq!(
@@ -545,7 +535,7 @@ mod tests {
         let mut leader = Leader::new(term, &raft.peers, raft.log_storage.len());
         for sender in ["node9", "node0"] {
             let (new_state, out) = leader.act(
-                &mut raft,
+                raft.ctx(),
                 Event::Msg(RaftMsg::AppendResponse {
                     sender: sender.into(),
                     term,
@@ -555,14 +545,13 @@ mod tests {
                 Instant::now(),
             )?;
             assert!(
-                out.committed.is_empty(),
-                "unexpected committed: {:?}",
-                out.committed
+                out.commit_len.is_none(),
+                "unexpected commit_len: {:?}",
+                out.commit_len
             );
             leader = expect_leader(new_state);
         }
 
-        assert_eq!(raft.log_storage.committed(), 0);
         // only the peers from the config are tracked, and nothing changed for them
         assert_eq!(
             leader,
@@ -572,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn leader_outputs_committed_commands_on_majority() -> Result<(), LogStorageError> {
+    fn leader_outputs_commit_len_on_majority() -> Result<(), LogStorageError> {
         let term = 1;
         let (mut raft, _, _) = test_raft(2);
         raft.log_storage.append(noop_entry(term))?;
@@ -581,7 +570,7 @@ mod tests {
 
         // leader + node1 have all 3 entries: that is a majority of 3 nodes
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -590,7 +579,11 @@ mod tests {
             }),
             Instant::now(),
         )?;
+        assert_eq!(out.commit_len, Some(3));
+        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
 
+        // Raft::run applies it after the step, like this.
+        // The noop is committed too, but it is not a command
         let expected = vec![
             KvCommand::Set {
                 key: "a".to_string(),
@@ -601,14 +594,17 @@ mod tests {
                 value: "2".to_string(),
             },
         ];
-        // the noop is committed too, but it is not in the output
-        assert_eq!(out.committed, expected);
-        assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: expected,
+            })
+        );
 
         // node2 catches up, but nothing new gets committed
         let (_, out) = expect_leader(new_state).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node2".into(),
                 term,
@@ -620,11 +616,11 @@ mod tests {
 
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.log_storage.committed(), 3);
+        assert_eq!(raft.commit_len, 3);
         Ok(())
     }
 
@@ -639,7 +635,7 @@ mod tests {
         // a new leader, created the same way as in Candidate::on_elected.
         // Only node1 confirms it has the whole log, node2..node4 never reply
         let (_, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term,
@@ -651,11 +647,10 @@ mod tests {
 
         // the leader and node1 are 2 of 5 nodes, that is not a majority
         assert!(
-            out.committed.is_empty(),
-            "unexpected committed: {:?}",
-            out.committed
+            out.commit_len.is_none(),
+            "unexpected commit_len: {:?}",
+            out.commit_len
         );
-        assert_eq!(raft.log_storage.committed(), 0);
         Ok(())
     }
 
@@ -668,7 +663,7 @@ mod tests {
         // node1 confirms 3 entries, then a late reply to an older request arrives
         for log_length in [3, 1] {
             let (new_state, _) = leader.act(
-                &mut raft,
+                raft.ctx(),
                 Event::Msg(RaftMsg::AppendResponse {
                     sender: "node1".into(),
                     term,
@@ -711,7 +706,7 @@ mod tests {
         let now = Instant::now();
 
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendRequest(AppendRequest {
                 leader_id: "node1".into(),
                 term: term + 1,
@@ -755,7 +750,7 @@ mod tests {
         let now = Instant::now();
 
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::AppendResponse {
                 sender: "node1".into(),
                 term: term + 1,
@@ -770,7 +765,7 @@ mod tests {
             NodeRaftState::Follower(Follower::new(term + 1, now))
         );
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
-        assert!(out.committed.is_empty());
+        assert_eq!(out.commit_len, None);
         Ok(())
     }
 
@@ -782,7 +777,7 @@ mod tests {
         let now = Instant::now();
 
         let (new_state, out) = Leader::new(term, &raft.peers, raft.log_storage.len()).act(
-            &mut raft,
+            raft.ctx(),
             Event::Msg(RaftMsg::VoteRequest {
                 candidate_id: "node1".into(),
                 term: term + 1,

@@ -35,6 +35,11 @@ pub trait LogStorage<C>: Send {
     fn truncate(&mut self, len: LogIndex) -> Result<(), LogStorageError>;
     fn entry(&self, index: LogIndex) -> Result<Option<Entry<C>>, LogStorageError>;
     fn entries(&self, from_index: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError>;
+    fn entries_range(
+        &self,
+        from_index: LogIndex,
+        to_index: LogIndex,
+    ) -> Result<Vec<Entry<C>>, LogStorageError>;
     fn len(&self) -> LogIndex;
 
     fn is_empty(&self) -> bool {
@@ -51,11 +56,6 @@ pub trait LogStorage<C>: Send {
             None => Ok(None),
         }
     }
-
-    /// Commits the first `len` entries.
-    /// Returns the entries this call committed, empty if `len` is not past `committed()`.
-    fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError>;
-    fn committed(&self) -> LogIndex;
 
     fn persistent_state(&self) -> &PersistentState;
     /// Writes the state. It is durable only after the next `persist()`.
@@ -81,6 +81,14 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
         (**self).entries(from_index)
     }
 
+    fn entries_range(
+        &self,
+        from_index: LogIndex,
+        to_index: LogIndex,
+    ) -> Result<Vec<Entry<C>>, LogStorageError> {
+        (**self).entries_range(from_index, to_index)
+    }
+
     fn len(&self) -> LogIndex {
         (**self).len()
     }
@@ -95,14 +103,6 @@ impl<C, S: LogStorage<C> + ?Sized> LogStorage<C> for Box<S> {
 
     fn prefix_term(&self, len: LogIndex) -> Result<Option<Term>, LogStorageError> {
         (**self).prefix_term(len)
-    }
-
-    fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<C>>, LogStorageError> {
-        (**self).commit(len)
-    }
-
-    fn committed(&self) -> LogIndex {
-        (**self).committed()
     }
 
     fn persistent_state(&self) -> &PersistentState {

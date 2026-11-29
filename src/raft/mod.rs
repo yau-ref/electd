@@ -1,4 +1,5 @@
 mod candidate;
+mod context;
 mod follower;
 mod leader;
 pub mod log_storage;
@@ -7,8 +8,11 @@ mod state;
 mod test_utils;
 mod types;
 
-pub use types::{AppendRequest, Command, Entry, LogIndex, NodeId, Payload, RaftMsg, Term};
+pub use types::{
+    AppendRequest, Command, Committed, Entry, LogIndex, NodeId, Payload, RaftMsg, Term,
+};
 
+use context::Context;
 use follower::Follower;
 use futures::{StreamExt, stream::BoxStream};
 use log::info;
@@ -94,8 +98,9 @@ pub struct Raft<C: Command, S: LogStorage<C>> {
     timeouts: Timeouts,
     events: EventStream<C>,
     log_storage: S,
+    commit_len: LogIndex,
     node_output: mpsc::Sender<NodeOutput<C>>,
-    committed: mpsc::Sender<Vec<C>>,
+    committed: mpsc::Sender<Committed<C>>,
     leader: watch::Sender<Option<NodeId>>,
 }
 
@@ -117,8 +122,7 @@ pub enum NodeOutput<C> {
 struct StepOutput<C> {
     // messages for other nodes
     msgs: Vec<NodeOutput<C>>,
-    // commands that just became committed, in log order
-    committed: Vec<C>,
+    commit_len: Option<LogIndex>,
 }
 
 // written by hand: #[derive(Default)] would require C: Default
@@ -126,7 +130,7 @@ impl<C> Default for StepOutput<C> {
     fn default() -> Self {
         StepOutput {
             msgs: vec![],
-            committed: vec![],
+            commit_len: None,
         }
     }
 }
@@ -136,7 +140,7 @@ impl<C> StepOutput<C> {
     fn msgs(msgs: Vec<NodeOutput<C>>) -> Self {
         StepOutput {
             msgs,
-            committed: vec![],
+            commit_len: None,
         }
     }
 }
@@ -149,8 +153,10 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         peers: Vec<NodeId>,
         peer_channels: PeerChannels<C>,
         commands: BoxStream<'static, C>,
-        committed: mpsc::Sender<Vec<C>>,
+        committed: mpsc::Sender<Committed<C>>,
         log_storage: S,
+        // log entries the state machine has already applied
+        commit_len: LogIndex,
         timeouts: Timeouts,
     ) -> Self {
         let PeerChannels {
@@ -165,6 +171,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         Raft {
             peers,
             log_storage,
+            commit_len,
             own_id,
             timeouts,
             events,
@@ -191,7 +198,12 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         } {
             let (new_state, output) = self.tick(state, event, Instant::now())?;
             self.persist_state_and_log(&new_state).await?;
-            Self::send_output(&self.node_output, &self.committed, output).await?;
+            // read the committed commands only after the log is persisted
+            let committed = match output.commit_len {
+                Some(len) => self.commit(len)?,
+                None => None,
+            };
+            Self::send_output(&self.node_output, &self.committed, output.msgs, committed).await?;
             state = new_state;
             self.leader.send_replace(state.leader_id(&self.own_id));
         }
@@ -232,25 +244,54 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
         match state {
-            NodeRaftState::Leader(leader) => leader.act(self, event, now),
-            NodeRaftState::Candidate(candidate) => candidate.act(self, event, now),
-            NodeRaftState::Follower(follower) => follower.act(self, event, now),
+            NodeRaftState::Leader(leader) => leader.act(self.ctx(), event, now),
+            NodeRaftState::Candidate(candidate) => candidate.act(self.ctx(), event, now),
+            NodeRaftState::Follower(follower) => follower.act(self.ctx(), event, now),
         }
+    }
+
+    fn ctx(&mut self) -> Context<'_, C> {
+        Context {
+            own_id: &self.own_id,
+            peers: &self.peers,
+            timeouts: self.timeouts,
+            commit_len: self.commit_len,
+            log: &mut self.log_storage,
+        }
+    }
+
+    /// Returns the newly committed commands excluding noops,
+    fn commit(&mut self, len: LogIndex) -> Result<Option<Committed<C>>, LogStorageError> {
+        if len <= self.commit_len {
+            return Ok(None);
+        }
+        let entries = self.log_storage.entries_range(self.commit_len, len)?;
+        self.commit_len = len;
+        let commands = entries
+            .into_iter()
+            .filter_map(|entry| entry.payload.into_command())
+            .collect();
+        // sent even without commands, so the state machine knows the exact commit length
+        Ok(Some(Committed {
+            commit_len: len,
+            commands,
+        }))
     }
 
     async fn send_output(
         node_output: &mpsc::Sender<NodeOutput<C>>,
-        committed: &mpsc::Sender<Vec<C>>,
-        output: StepOutput<C>,
+        committed: &mpsc::Sender<Committed<C>>,
+        msgs: Vec<NodeOutput<C>>,
+        batch: Option<Committed<C>>,
     ) -> Result<(), RaftError> {
         // send fails only when the receiver is gone, the channel never reopens - no retry
-        if !output.committed.is_empty() {
+        if let Some(batch) = batch {
             committed
-                .send(output.committed)
+                .send(batch)
                 .await
                 .map_err(|_| RaftError::StateMachineOutputClosed)?;
         }
-        for msg in output.msgs {
+        for msg in msgs {
             node_output
                 .send(msg)
                 .await
@@ -269,13 +310,13 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft, RaftError,
-        RaftMsg, Term,
+        Committed, Entry, Event, LogIndex, NodeOutput, PeerChannels, PersistentState, Raft,
+        RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
     use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, PersistFuture};
-    use crate::raft::test_utils::{TEST_TIMEOUTS, test_raft};
+    use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);
@@ -297,20 +338,20 @@ mod tests {
             self.0.entries(from_index)
         }
 
+        fn entries_range(
+            &self,
+            from_index: LogIndex,
+            to_index: LogIndex,
+        ) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
+            self.0.entries_range(from_index, to_index)
+        }
+
         fn len(&self) -> LogIndex {
             self.0.len()
         }
 
         fn term(&self, index: LogIndex) -> Result<Option<Term>, LogStorageError> {
             self.0.term(index)
-        }
-
-        fn commit(&mut self, len: LogIndex) -> Result<Vec<Entry<KvCommand>>, LogStorageError> {
-            self.0.commit(len)
-        }
-
-        fn committed(&self) -> LogIndex {
-            self.0.committed()
         }
 
         fn persistent_state(&self) -> &PersistentState {
@@ -337,7 +378,7 @@ mod tests {
         let (_commands_sender, commands) = event_stream::<KvCommand>();
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
-        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
@@ -348,6 +389,7 @@ mod tests {
             commands.boxed(),
             committed_sender,
             FailingPersistStorage(MemLogStorage::new()),
+            0,
             TEST_TIMEOUTS,
         );
 
@@ -389,7 +431,7 @@ mod tests {
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
-        let (committed_sender, _committed) = event_stream::<Vec<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
         let raft = Raft::new(
             "node0".into(),
             vec!["node1".into()],
@@ -400,6 +442,7 @@ mod tests {
             commands.boxed(),
             committed_sender,
             MemLogStorage::new(),
+            0,
             TEST_TIMEOUTS,
         );
 
@@ -457,6 +500,50 @@ mod tests {
                 granted: false,
             }))] if &**recipient == "node2" && &**sender == "node0"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn commit_returns_new_commands_without_noops() -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(noop_entry(1))?;
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        raft.log_storage.append(set_entry(1, "b", "2"))?;
+
+        // only the no-op: still a batch, so the state machine learns the commit length
+        assert_eq!(
+            raft.commit(1)?,
+            Some(Committed {
+                commit_len: 1,
+                commands: vec![],
+            })
+        );
+        // the no-op is not sent again, only the new command
+        assert_eq!(
+            raft.commit(2)?,
+            Some(Committed {
+                commit_len: 2,
+                commands: vec![KvCommand::Set {
+                    key: "a".to_string(),
+                    value: "1".to_string(),
+                }],
+            })
+        );
+        // a length that is not past the commit length gives nothing
+        assert_eq!(raft.commit(2)?, None);
+        assert_eq!(raft.commit(1)?, None);
+        assert_eq!(raft.commit_len, 2);
+        assert_eq!(
+            raft.commit(3)?,
+            Some(Committed {
+                commit_len: 3,
+                commands: vec![KvCommand::Set {
+                    key: "b".to_string(),
+                    value: "2".to_string(),
+                }],
+            })
+        );
+        assert_eq!(raft.commit_len, 3);
         Ok(())
     }
 }

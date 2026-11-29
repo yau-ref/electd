@@ -12,7 +12,7 @@ use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
-use electd::raft::{NodeId, Timeouts};
+use electd::raft::{Committed, LogIndex, NodeId, Timeouts};
 use electd::stm::{LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
 use log::{error, info, warn};
 use tokio::task::JoinHandle;
@@ -63,14 +63,26 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (committed, committed_stream) = event_stream::<Vec<KvCommand>>();
-    let (stm, kv_reader) = match spawn_stm(&cfg, committed_stream) {
+    let (committed, committed_stream) = event_stream::<Committed<KvCommand>>();
+    let (stm, kv_reader, applied_len) = match spawn_stm(&cfg, committed_stream) {
         Ok(stm) => stm,
         Err(err) => {
             error!("failed to open state machine: {}", err);
             return ExitCode::FAILURE;
         }
     };
+    // e.g. a mem log after a restart: the log history is gone
+    let commit_len = if applied_len > storage.len() {
+        warn!(
+            "state machine applied {} log entries, but the log has only {}: starting from 0",
+            applied_len,
+            storage.len()
+        );
+        0
+    } else {
+        applied_len
+    };
+    info!("starting with commit length {}", commit_len);
     let own_id = NodeId::from(cfg.id.as_str());
     let timeouts = match Timeouts::new(
         cfg.election_timeout_min_ms..=cfg.election_timeout_max_ms,
@@ -89,6 +101,7 @@ async fn main() -> ExitCode {
         storage,
         transport,
         committed,
+        commit_len,
         timeouts,
     );
     let node_shutdown = node.cancellation_token();
@@ -161,16 +174,18 @@ type StmTask = JoinHandle<Result<(), StmError>>;
 
 fn spawn_stm(
     cfg: &ElectdConfig,
-    committed: ReceiverStream<Vec<KvCommand>>,
-) -> Result<(StmTask, Option<RocksDbKvReader>), StmError> {
+    committed: ReceiverStream<Committed<KvCommand>>,
+) -> Result<(StmTask, Option<RocksDbKvReader>, LogIndex), StmError> {
     info!("state machine backend: {:?}", cfg.stm_backend);
     let stm = match cfg.stm_backend {
-        StmBackend::Log => (LoggingStm::new(committed).spawn(), None),
+        // keeps nothing, so Raft replays the log from the start
+        StmBackend::Log => (LoggingStm::new(committed).spawn(), None, 0),
         StmBackend::Rocks => {
             let kv_path = Path::new(&cfg.data_dir).join(&cfg.id).join("kv");
             let stm = RocksDbKvStm::open(&kv_path, committed)?;
             let reader = stm.reader();
-            (stm.spawn(), Some(reader))
+            let applied_len = stm.applied_len()?;
+            (stm.spawn(), Some(reader), applied_len)
         }
     };
     Ok(stm)

@@ -94,6 +94,13 @@ impl<C> Payload<C> {
     }
 }
 
+/// newly committed commands sent to the state machine
+#[derive(Clone, Debug, PartialEq)]
+pub struct Committed<C> {
+    pub commit_len: LogIndex,
+    pub commands: Vec<C>,
+}
+
 impl<C> Display for RaftMsg<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

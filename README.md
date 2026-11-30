@@ -1,5 +1,7 @@
 # electd
 
+[![CI](https://github.com/yau-ref/electd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yau-ref/electd/actions/workflows/ci.yml)
+
 electd is a Rust implementation of the [Raft](https://raft.github.io/) consensus algorithm,
 with a minimal key-value store on top.
 Use it as a library or run it as a standalone service.

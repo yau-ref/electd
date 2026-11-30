@@ -92,15 +92,6 @@ http --follow DELETE localhost:8080/kv/greeting          # 202 Accepted
 
 Writes go to the leader. Reads come from the node you ask.
 
-| Status | When |
-|---|---|
-| `200 OK` | A read succeeded. |
-| `202 Accepted` | The leader has added the write to its log. It is not committed yet. |
-| `307 Temporary Redirect` | This node is a follower. `Location` points to the leader. |
-| `404 Not Found` | There is no such key. |
-| `501 Not Implemented` | A read with `stm_backend = "log"`, which keeps no data. |
-| `503 Service Unavailable` | There is no leader yet. |
-
 ## Library API
 
 `electd` is a binary and a library.
@@ -118,5 +109,8 @@ The binary (`src/main.rs`) connects the library parts.
 | `conf` | `ElectdConfig`: the format of `config.toml`. |
 | `logger` | `init_logger`. |
 
+### Examples
 
-See `src/main.rs` for the full setup with RocksDB, the key-value state machine and the HTTP API.
+- [`examples/counter.rs`](examples/counter.rs) - a replicated counter. It starts 3 nodes in one process
+  with logs in memory and a UDP transport. Run it with `cargo run --example counter`
+- [`src/main.rs`](src/main.rs) - full key-value service with RocksDB and HTTP API

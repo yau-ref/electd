@@ -109,5 +109,8 @@ The binary (`src/main.rs`) connects the library parts.
 | `conf` | `ElectdConfig`: the format of `config.toml`. |
 | `logger` | `init_logger`. |
 
+### Examples
 
-See `src/main.rs` for the full setup with RocksDB, the key-value state machine and the HTTP API.
+- [`examples/counter.rs`](examples/counter.rs) - a replicated counter. It starts 3 nodes in one process
+  with logs in memory and a UDP transport. Run it with `cargo run --example counter`
+- [`src/main.rs`](src/main.rs) - full key-value service with RocksDB and HTTP API

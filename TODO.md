@@ -1,5 +1,0 @@
- - Proper error handling
- - Tests
- - Event log
- - use rtest + fixtures and table based test cases
- - flushing log should be async

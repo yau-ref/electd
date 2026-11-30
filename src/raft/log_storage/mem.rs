@@ -35,7 +35,6 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
         Ok(())
     }
 
-    // todo: can avoid clonning?
     fn entry(&self, index: LogIndex) -> Result<Option<Entry<C>>, LogStorageError> {
         Ok(self.entries.get(index as usize).cloned())
     }
@@ -49,7 +48,6 @@ impl<C: Command> LogStorage<C> for MemLogStorage<C> {
             .collect())
     }
 
-    // todo: return slice?
     fn entries_range(
         &self,
         from_index: LogIndex,

@@ -25,7 +25,6 @@ async fn route_node_events<C: Command>(
     sender: mpsc::Sender<RaftMsg<C>>,
     socket: Arc<UdpSocket>,
 ) -> Result<(), std::io::Error> {
-    // todo: make buffer configurable
     // a Vec, so the 64 KB buffer is not part of this future's state
     let mut buf = vec![0u8; MAX_DATAGRAM_SIZE];
     loop {

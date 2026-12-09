@@ -193,6 +193,9 @@ fn write_config(dir: &Path, ports: &[(u16, u16)]) -> io::Result<()> {
     config.push_str("data_dir = \"data\"\n");
     config.push_str("log_storage = \"rocksdb\"\n");
     config.push_str("stm_backend = \"rocks\"\n");
+    config.push_str("election_timeout_min_ms = 150\n");
+    config.push_str("election_timeout_max_ms = 300\n");
+    config.push_str("heartbeat_ms = 50\n");
     for (index, (raft, http)) in ports.iter().enumerate() {
         config.push_str(&format!("\n[nodes.node{}]\n", index));
         config.push_str("addr = \"127.0.0.1\"\n");

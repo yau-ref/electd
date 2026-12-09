@@ -13,13 +13,12 @@ log_storage = "rocksdb"
 # state machine: "rocks" or "log" (just prints committed commands)
 stm_backend = "rocks"
 
-# todo: instead of setting defaults in code lets set them in config and fail if not provided
-# election timeout in ms, picked at random between min and max, default: 150 and 300
-# election_timeout_min_ms = 5000
-# election_timeout_max_ms = 6000
+# election timeout in ms, picked at random between min and max
+election_timeout_min_ms = 150
+election_timeout_max_ms = 300
 
-# how often the leader sends a heartbeat in ms, default: 50
-# heartbeat_ms = 3000
+# how often the leader sends a heartbeat in ms
+heartbeat_ms = 50
 
 # all nodes of the cluster
 # addr: IP address, raft - port for messages between nodes, http - port of the HTTP API

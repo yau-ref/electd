@@ -10,9 +10,8 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
-use crate::kv::KvCommand;
 use crate::raft::NodeId;
-use crate::stm::{RocksDbKvReader, StmError};
+use crate::stm::{KvCommand, RocksDbKvReader, StmError};
 
 struct Context {
     commands: mpsc::Sender<KvCommand>,

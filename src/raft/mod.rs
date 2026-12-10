@@ -210,7 +210,7 @@ mod tests {
         RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
     };

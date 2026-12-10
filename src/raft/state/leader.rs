@@ -194,7 +194,7 @@ mod tests {
     use std::time::Instant;
 
     use super::Leader;
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::follower::Follower;

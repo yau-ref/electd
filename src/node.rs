@@ -116,7 +116,7 @@ mod tests {
 
     use super::{Node, NodeError};
     use crate::io::{Transport, event_stream};
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::log_storage::MemLogStorage;
     use crate::raft::{Committed, NodeOutput, PeerChannels, RaftMsg, Timeouts};
 

@@ -252,7 +252,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::Follower;
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::candidate::Candidate;

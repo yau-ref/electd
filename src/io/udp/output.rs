@@ -72,7 +72,7 @@ mod tests {
 
     use super::node_udp_output;
     use crate::io::Peer;
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::{NodeOutput, RaftMsg};
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::io::event_stream;
-use crate::kv::KvCommand;
+use crate::stm::KvCommand;
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage};
 use crate::raft::{
     Committed, Entry, Event, NodeId, NodeOutput, NodeRaftState, Payload, PeerChannels, Raft,

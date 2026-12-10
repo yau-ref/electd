@@ -75,7 +75,7 @@ mod tests {
     use tokio::net::UdpSocket;
 
     use super::node_events_stream;
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::RaftMsg;
 
     #[tokio::test]

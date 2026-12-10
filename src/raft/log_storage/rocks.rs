@@ -267,7 +267,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{PERSISTENT_STATE_KEY, key, meta_cf};
-    use crate::kv::KvCommand;
+    use crate::stm::KvCommand;
     use crate::raft::Entry;
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, PersistentState, RocksDbLogStorage,

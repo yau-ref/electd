@@ -33,9 +33,11 @@ impl Peer {
     }
 }
 
+/// How many events a stream can hold before `send` has to wait for the reader.
+const EVENT_STREAM_CAPACITY: usize = 128;
+
 pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
-    // todo: replace magic number
     // todo: handle what happens when its empty
-    let (sender, receiver) = mpsc::channel(128);
+    let (sender, receiver) = mpsc::channel(EVENT_STREAM_CAPACITY);
     (sender, ReceiverStream::new(receiver))
 }

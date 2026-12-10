@@ -37,7 +37,7 @@ async fn start_node(own_id: &str, own_addr: &str) -> RunningNode {
     let peers: Vec<Peer> = NODES
         .iter()
         .filter(|(id, _)| *id != own_id)
-        .map(|(id, addr)| Peer::new(id, addr))
+        .map(|(id, addr)| Peer::new(id, addr).expect("invalid peer address"))
         .collect();
     let peer_ids = peers.iter().map(|peer| peer.id.clone()).collect();
     let socket = udp::node_socket(own_addr.parse().expect("invalid address"))

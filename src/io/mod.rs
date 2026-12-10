@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use util::parse_node_addr;
+use util::{AddrError, parse_node_addr};
 
 pub type TransportTask = BoxFuture<'static, Result<(), std::io::Error>>;
 
@@ -25,11 +25,11 @@ pub struct Peer {
 }
 
 impl Peer {
-    pub fn new(id: &str, addr: &str) -> Self {
-        Peer {
+    pub fn new(id: &str, addr: &str) -> Result<Self, AddrError> {
+        Ok(Peer {
             id: NodeId::from(id),
-            addr: parse_node_addr(addr),
-        }
+            addr: parse_node_addr(addr)?,
+        })
     }
 }
 

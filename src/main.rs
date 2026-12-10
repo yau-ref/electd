@@ -38,8 +38,20 @@ async fn main() -> ExitCode {
         .nodes
         .get(&cfg.id)
         .expect("node id should be in the list of nodes");
-    let node_addr = parse_node_addr(&own_addrs.raft_addr());
-    let http_api_addr = parse_node_addr(&own_addrs.http_addr());
+    let node_addr = match parse_node_addr(&own_addrs.raft_addr()) {
+        Ok(addr) => addr,
+        Err(err) => {
+            error!("invalid raft address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
+    let http_api_addr = match parse_node_addr(&own_addrs.http_addr()) {
+        Ok(addr) => addr,
+        Err(err) => {
+            error!("invalid http address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
 
     let socket = match udp::node_socket(node_addr).await {
         Ok(socket) => socket,
@@ -49,10 +61,17 @@ async fn main() -> ExitCode {
         }
     };
     info!("list of nodes: {:?}", cfg.nodes);
-    let peers: Vec<Peer> = cfg
+    let peers = match cfg
         .peers()
         .map(|(id, addrs)| Peer::new(id, &addrs.raft_addr()))
-        .collect();
+        .collect::<Result<Vec<Peer>, _>>()
+    {
+        Ok(peers) => peers,
+        Err(err) => {
+            error!("invalid peer address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
     let transport = udp::transport::<KvCommand>(socket, peers);
 

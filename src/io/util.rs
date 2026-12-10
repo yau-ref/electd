@@ -1,11 +1,24 @@
 use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 
-pub fn parse_node_addr(node_address: &str) -> SocketAddr {
-    // todo: make it better
+#[derive(Debug, thiserror::Error)]
+pub enum AddrError {
+    #[error("cannot resolve address {addr}: {source}")]
+    Resolve {
+        addr: String,
+        source: std::io::Error,
+    },
+    #[error("address {0} resolves to no socket address")]
+    NoSocketAddr(String),
+}
+
+pub fn parse_node_addr(node_address: &str) -> Result<SocketAddr, AddrError> {
     node_address
         .to_socket_addrs()
-        .expect("parsed result")
+        .map_err(|source| AddrError::Resolve {
+            addr: node_address.to_string(),
+            source,
+        })?
         .next()
-        .expect("node address resolves to no socket address")
+        .ok_or_else(|| AddrError::NoSocketAddr(node_address.to_string()))
 }

@@ -75,8 +75,8 @@ mod tests {
     use tokio::net::UdpSocket;
 
     use super::node_events_stream;
-    use crate::kv::KvCommand;
     use crate::raft::RaftMsg;
+    use crate::stm::KvCommand;
 
     #[tokio::test]
     async fn bad_packet_is_skipped() -> std::io::Result<()> {

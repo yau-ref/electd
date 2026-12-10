@@ -9,9 +9,8 @@ data_dir = "data"
 # raft log storage: "rocksdb" or "mem"
 log_storage = "rocksdb"
 
-# todo: change it to rocksdb for cinsistency with log_storage
-# state machine: "rocks" or "log" (just prints committed commands)
-stm_backend = "rocks"
+# state machine: "rocksdb" or "log" (just prints committed commands)
+stm_backend = "rocksdb"
 
 # election timeout in ms, picked at random between min and max
 election_timeout_min_ms = 150

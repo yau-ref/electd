@@ -8,8 +8,7 @@ use rocksdb::{ColumnFamily, DB, DEFAULT_COLUMN_FAMILY_NAME, IteratorMode, Option
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::StmError;
-use crate::kv::KvCommand;
+use super::{KvCommand, StmError};
 use crate::raft::{Committed, LogIndex};
 
 const KV_CF: &str = DEFAULT_COLUMN_FAMILY_NAME; // for keys and values
@@ -134,9 +133,8 @@ mod tests {
 
     use super::{APPLIED_LEN_KEY, RocksDbKvStm, meta_cf};
     use crate::io::event_stream;
-    use crate::kv::KvCommand;
     use crate::raft::{Committed, LogIndex};
-    use crate::stm::StmError;
+    use crate::stm::{KvCommand, StmError};
 
     fn committed(commit_len: LogIndex, commands: Vec<KvCommand>) -> Committed<KvCommand> {
         Committed {

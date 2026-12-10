@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use util::parse_node_addr;
+use util::{AddrError, parse_node_addr};
 
 pub type TransportTask = BoxFuture<'static, Result<(), std::io::Error>>;
 
@@ -25,17 +25,19 @@ pub struct Peer {
 }
 
 impl Peer {
-    pub fn new(id: &str, addr: &str) -> Self {
-        Peer {
+    pub fn new(id: &str, addr: &str) -> Result<Self, AddrError> {
+        Ok(Peer {
             id: NodeId::from(id),
-            addr: parse_node_addr(addr),
-        }
+            addr: parse_node_addr(addr)?,
+        })
     }
 }
 
+/// How many events a stream can hold before `send` has to wait for the reader.
+const EVENT_STREAM_CAPACITY: usize = 128;
+
 pub fn event_stream<S: Send>() -> (mpsc::Sender<S>, ReceiverStream<S>) {
-    // todo: replace magic number
     // todo: handle what happens when its empty
-    let (sender, receiver) = mpsc::channel(128);
+    let (sender, receiver) = mpsc::channel(EVENT_STREAM_CAPACITY);
     (sender, ReceiverStream::new(receiver))
 }

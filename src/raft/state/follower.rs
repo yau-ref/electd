@@ -252,12 +252,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::Follower;
-    use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::candidate::Candidate;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
     use crate::raft::{AppendRequest, Committed, Event, NodeOutput, RaftMsg};
+    use crate::stm::KvCommand;
 
     #[test]
     fn follower_becomes_candidate_after_heartbeat_timeout() -> Result<(), LogStorageError> {

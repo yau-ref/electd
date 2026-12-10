@@ -194,12 +194,12 @@ mod tests {
     use std::time::Instant;
 
     use super::Leader;
-    use crate::kv::KvCommand;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::follower::Follower;
     use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
     use crate::raft::{AppendRequest, Committed, Event, NodeId, NodeOutput, RaftMsg};
+    use crate::stm::KvCommand;
 
     fn expect_leader(state: NodeRaftState) -> Leader {
         match state {

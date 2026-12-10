@@ -210,11 +210,11 @@ mod tests {
         RaftError, RaftMsg, Term,
     };
     use crate::io::event_stream;
-    use crate::kv::KvCommand;
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
     };
     use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
+    use crate::stm::KvCommand;
 
     /// Memory storage where every `persist()` fails, like on a full disk.
     struct FailingPersistStorage(MemLogStorage<KvCommand>);

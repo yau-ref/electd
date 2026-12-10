@@ -8,12 +8,11 @@ use electd::api::http::start_http_api;
 use electd::conf::{ElectdConfig, LogStorageKind, StmBackend};
 use electd::io::util::parse_node_addr;
 use electd::io::{Peer, event_stream, udp};
-use electd::kv::KvCommand;
 use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use electd::raft::{Committed, LogIndex, NodeId, Timeouts};
-use electd::stm::{LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
+use electd::stm::{KvCommand, LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
 use log::{error, info, warn};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
@@ -39,8 +38,20 @@ async fn main() -> ExitCode {
         .nodes
         .get(&cfg.id)
         .expect("node id should be in the list of nodes");
-    let node_addr = parse_node_addr(&own_addrs.raft_addr());
-    let http_api_addr = parse_node_addr(&own_addrs.http_addr());
+    let node_addr = match parse_node_addr(&own_addrs.raft_addr()) {
+        Ok(addr) => addr,
+        Err(err) => {
+            error!("invalid raft address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
+    let http_api_addr = match parse_node_addr(&own_addrs.http_addr()) {
+        Ok(addr) => addr,
+        Err(err) => {
+            error!("invalid http address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
 
     let socket = match udp::node_socket(node_addr).await {
         Ok(socket) => socket,
@@ -50,10 +61,17 @@ async fn main() -> ExitCode {
         }
     };
     info!("list of nodes: {:?}", cfg.nodes);
-    let peers: Vec<Peer> = cfg
+    let peers = match cfg
         .peers()
         .map(|(id, addrs)| Peer::new(id, &addrs.raft_addr()))
-        .collect();
+        .collect::<Result<Vec<Peer>, _>>()
+    {
+        Ok(peers) => peers,
+        Err(err) => {
+            error!("invalid peer address: {}", err);
+            return ExitCode::FAILURE;
+        }
+    };
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
     let transport = udp::transport::<KvCommand>(socket, peers);
 
@@ -181,7 +199,7 @@ fn spawn_stm(
     let stm = match cfg.stm_backend {
         // keeps nothing, so Raft replays the log from the start
         StmBackend::Log => (LoggingStm::new(committed).spawn(), None, 0),
-        StmBackend::Rocks => {
+        StmBackend::RocksDb => {
             let kv_path = Path::new(&cfg.data_dir).join(&cfg.id).join("kv");
             let stm = RocksDbKvStm::open(&kv_path, committed)?;
             let reader = stm.reader();

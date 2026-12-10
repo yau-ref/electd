@@ -12,7 +12,7 @@ pub enum LogStorageKind {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StmBackend {
-    Rocks,
+    RocksDb,
     Log,
 }
 

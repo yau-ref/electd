@@ -180,7 +180,7 @@ fn spawn_stm(
     let stm = match cfg.stm_backend {
         // keeps nothing, so Raft replays the log from the start
         StmBackend::Log => (LoggingStm::new(committed).spawn(), None, 0),
-        StmBackend::Rocks => {
+        StmBackend::RocksDb => {
             let kv_path = Path::new(&cfg.data_dir).join(&cfg.id).join("kv");
             let stm = RocksDbKvStm::open(&kv_path, committed)?;
             let reader = stm.reader();

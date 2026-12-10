@@ -116,9 +116,9 @@ mod tests {
 
     use super::{Node, NodeError};
     use crate::io::{Transport, event_stream};
-    use crate::stm::KvCommand;
     use crate::raft::log_storage::MemLogStorage;
     use crate::raft::{Committed, NodeOutput, PeerChannels, RaftMsg, Timeouts};
+    use crate::stm::KvCommand;
 
     /// A transport that is not connected to anything.
     fn null_transport() -> Transport<KvCommand> {

@@ -267,12 +267,12 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{PERSISTENT_STATE_KEY, key, meta_cf};
-    use crate::stm::KvCommand;
     use crate::raft::Entry;
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, PersistentState, RocksDbLogStorage,
     };
     use crate::raft::test_utils::set_entry;
+    use crate::stm::KvCommand;
 
     /// `count` entries, entry `i` has term `i`.
     fn test_entries(count: u32) -> Vec<Entry<KvCommand>> {

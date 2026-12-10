@@ -72,8 +72,8 @@ mod tests {
 
     use super::node_udp_output;
     use crate::io::Peer;
-    use crate::stm::KvCommand;
     use crate::raft::{NodeOutput, RaftMsg};
+    use crate::stm::KvCommand;
 
     #[tokio::test]
     async fn failed_send_is_skipped() -> std::io::Result<()> {

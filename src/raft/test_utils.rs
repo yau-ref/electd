@@ -5,12 +5,12 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::io::event_stream;
-use crate::stm::KvCommand;
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage};
 use crate::raft::{
     Committed, Entry, Event, NodeId, NodeOutput, NodeRaftState, Payload, PeerChannels, Raft,
     RaftMsg, Term, Timeouts,
 };
+use crate::stm::KvCommand;
 
 /// Fixed timeouts, so tests don't depend on a random value.
 pub(super) const TEST_TIMEOUTS: Timeouts = Timeouts {

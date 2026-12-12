@@ -84,7 +84,6 @@ impl RocksDbKvStm {
 
     fn apply(&self, committed: Committed<KvRequest>) -> Result<(), StmError> {
         let mut batch = WriteBatch::default();
-        // a batch cannot be read before it is written, so its keys are also kept here
         let mut batch_keys = HashSet::new();
         for request in committed.commands {
             if let Some(key) = request.idempotency_key {
@@ -169,7 +168,6 @@ mod tests {
         }
     }
 
-    /// Set request without an idempotency key
     fn set(key: &str, value: &str) -> KvRequest {
         KvRequest {
             idempotency_key: None,
@@ -180,7 +178,6 @@ mod tests {
         }
     }
 
-    /// Delete request without an idempotency key
     fn delete(key: &str) -> KvRequest {
         KvRequest {
             idempotency_key: None,

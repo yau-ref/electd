@@ -2,7 +2,7 @@ mod kv;
 mod logging;
 mod rocks_kv;
 
-pub use kv::KvCommand;
+pub use kv::{IdempotencyKey, IdempotencyKeyError, KvCommand, KvRequest};
 pub use logging::LoggingStm;
 pub use rocks_kv::{RocksDbKvReader, RocksDbKvStm};
 

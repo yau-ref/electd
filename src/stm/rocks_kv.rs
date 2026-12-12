@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,34 +8,40 @@ use rocksdb::{ColumnFamily, DB, DEFAULT_COLUMN_FAMILY_NAME, IteratorMode, Option
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::{KvCommand, StmError};
+use super::{IdempotencyKey, KvCommand, KvRequest, StmError};
 use crate::raft::{Committed, LogIndex};
 
 const KV_CF: &str = DEFAULT_COLUMN_FAMILY_NAME; // for keys and values
 const META_CF: &str = "meta"; // for extra info, not visible to readers
 const APPLIED_LEN_KEY: &[u8] = b"applied_len";
+const IDEMPOTENCY_KEYS_CF: &str = "idempotency_keys";
 
 fn meta_cf(db: &DB) -> &ColumnFamily {
     db.cf_handle(META_CF)
         .expect("meta column family is created on open")
 }
 
+fn idempotency_keys_cf(db: &DB) -> &ColumnFamily {
+    db.cf_handle(IDEMPOTENCY_KEYS_CF)
+        .expect("idempotency keys column family is created on open")
+}
+
 /// Key-value state machine backed by RocksDB
 pub struct RocksDbKvStm {
     db: Arc<DB>,
-    committed: ReceiverStream<Committed<KvCommand>>,
+    committed: ReceiverStream<Committed<KvRequest>>,
 }
 
 impl RocksDbKvStm {
     pub fn open(
         path: impl AsRef<Path>,
-        committed: ReceiverStream<Committed<KvCommand>>,
+        committed: ReceiverStream<Committed<KvRequest>>,
     ) -> Result<Self, StmError> {
         let path = path.as_ref();
         let mut opts = Options::default();
         opts.create_if_missing(true);
         opts.create_missing_column_families(true);
-        let db = DB::open_cf(&opts, path, [KV_CF, META_CF])
+        let db = DB::open_cf(&opts, path, [KV_CF, META_CF, IDEMPOTENCY_KEYS_CF])
             .map_err(|err| StmError::Backend(err.into()))?;
         info!("opened kv state machine at {:?}", path);
         Ok(RocksDbKvStm {
@@ -76,11 +82,23 @@ impl RocksDbKvStm {
         Ok(())
     }
 
-    fn apply(&self, committed: Committed<KvCommand>) -> Result<(), StmError> {
-        // saving items and log len in a single batch
+    fn apply(&self, committed: Committed<KvRequest>) -> Result<(), StmError> {
         let mut batch = WriteBatch::default();
-        for cmd in committed.commands {
-            match cmd {
+        // a batch cannot be read before it is written, so its keys are also kept here
+        let mut batch_keys = HashSet::new();
+        for request in committed.commands {
+            if let Some(key) = request.idempotency_key {
+                if batch_keys.contains(&key) || self.is_applied(&key)? {
+                    info!(
+                        "skipping {:?}: idempotency key {:?} is already applied",
+                        request.command, key
+                    );
+                    continue;
+                }
+                batch.put_cf(idempotency_keys_cf(&self.db), key.as_str(), b"");
+                batch_keys.insert(key);
+            }
+            match request.command {
                 KvCommand::Set { key, value } => batch.put(key, value),
                 KvCommand::Delete { key } => batch.delete(key),
             }
@@ -93,6 +111,14 @@ impl RocksDbKvStm {
         self.db
             .write(batch)
             .map_err(|err| StmError::Backend(err.into()))
+    }
+
+    fn is_applied(&self, key: &IdempotencyKey) -> Result<bool, StmError> {
+        let value = self
+            .db
+            .get_pinned_cf(idempotency_keys_cf(&self.db), key.as_str())
+            .map_err(|err| StmError::Backend(err.into()))?;
+        Ok(value.is_some())
     }
 }
 
@@ -134,28 +160,43 @@ mod tests {
     use super::{APPLIED_LEN_KEY, RocksDbKvStm, meta_cf};
     use crate::io::event_stream;
     use crate::raft::{Committed, LogIndex};
-    use crate::stm::{KvCommand, StmError};
+    use crate::stm::{KvCommand, KvRequest, StmError};
 
-    fn committed(commit_len: LogIndex, commands: Vec<KvCommand>) -> Committed<KvCommand> {
+    fn committed(commit_len: LogIndex, commands: Vec<KvRequest>) -> Committed<KvRequest> {
         Committed {
             commit_len,
             commands,
         }
     }
 
-    fn set(key: &str, value: &str) -> KvCommand {
-        KvCommand::Set {
-            key: key.into(),
-            value: value.into(),
+    /// Set request without an idempotency key
+    fn set(key: &str, value: &str) -> KvRequest {
+        KvRequest {
+            idempotency_key: None,
+            command: KvCommand::Set {
+                key: key.into(),
+                value: value.into(),
+            },
         }
     }
 
-    fn delete(key: &str) -> KvCommand {
-        KvCommand::Delete { key: key.into() }
+    /// Delete request without an idempotency key
+    fn delete(key: &str) -> KvRequest {
+        KvRequest {
+            idempotency_key: None,
+            command: KvCommand::Delete { key: key.into() },
+        }
+    }
+
+    fn with_key(idempotency_key: &str, request: KvRequest) -> KvRequest {
+        KvRequest {
+            idempotency_key: Some(idempotency_key.parse().unwrap()),
+            ..request
+        }
     }
 
     fn open(path: &Path) -> Result<RocksDbKvStm, StmError> {
-        let (_committed, committed_stream) = event_stream::<Committed<KvCommand>>();
+        let (_committed, committed_stream) = event_stream::<Committed<KvRequest>>();
         RocksDbKvStm::open(path, committed_stream)
     }
 
@@ -170,7 +211,7 @@ mod tests {
     #[test]
     fn set_update_and_delete() -> Result<(), StmError> {
         let dir = tempfile::tempdir().unwrap();
-        let (_committed, committed_stream) = event_stream::<Committed<KvCommand>>();
+        let (_committed, committed_stream) = event_stream::<Committed<KvRequest>>();
         let stm = RocksDbKvStm::open(dir.path(), committed_stream)?;
 
         stm.apply(committed(2, vec![set("a", "1"), set("b", "2")]))?;
@@ -219,6 +260,96 @@ mod tests {
             BTreeMap::from([("a".to_string(), "1".to_string())])
         );
         assert_eq!(reader.get("applied_len")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_in_later_batch_is_skipped() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let stm = open(dir.path())?;
+
+        stm.apply(committed(1, vec![with_key("k1", set("a", "1"))]))?;
+        // a newer write from another client
+        stm.apply(committed(2, vec![set("a", "2")]))?;
+        // the retry must not undo the newer write
+        stm.apply(committed(3, vec![with_key("k1", set("a", "1"))]))?;
+
+        assert_eq!(get(&stm, "a"), Some("2".to_string()));
+        // a batch with only skipped requests still moves applied_len
+        assert_eq!(stm.applied_len()?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_in_same_batch_is_skipped() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let stm = open(dir.path())?;
+
+        stm.apply(committed(
+            3,
+            vec![
+                with_key("k1", set("a", "1")),
+                set("a", "2"),
+                with_key("k1", set("a", "1")),
+            ],
+        ))?;
+
+        assert_eq!(get(&stm, "a"), Some("2".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn requests_without_key_are_always_applied() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let stm = open(dir.path())?;
+
+        stm.apply(committed(2, vec![set("a", "1"), set("a", "2")]))?;
+        stm.apply(committed(3, vec![set("a", "1")]))?;
+
+        assert_eq!(get(&stm, "a"), Some("1".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn different_keys_are_all_applied() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let stm = open(dir.path())?;
+
+        stm.apply(committed(1, vec![with_key("k1", set("a", "1"))]))?;
+        stm.apply(committed(2, vec![with_key("k2", delete("a"))]))?;
+
+        assert_eq!(get(&stm, "a"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn idempotency_keys_survive_reopen() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let stm = open(dir.path())?;
+            stm.apply(committed(1, vec![with_key("k1", set("a", "1"))]))?;
+        }
+
+        let stm = open(dir.path())?;
+        stm.apply(committed(2, vec![with_key("k1", set("a", "2"))]))?;
+
+        assert_eq!(get(&stm, "a"), Some("1".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn reader_does_not_show_idempotency_keys() -> Result<(), StmError> {
+        let dir = tempfile::tempdir().unwrap();
+        let stm = open(dir.path())?;
+        stm.apply(committed(1, vec![with_key("k1", set("a", "1"))]))?;
+
+        let reader = stm.reader();
+
+        assert_eq!(
+            reader.all()?,
+            BTreeMap::from([("a".to_string(), "1".to_string())])
+        );
+        assert_eq!(reader.get("k1")?, None);
         Ok(())
     }
 

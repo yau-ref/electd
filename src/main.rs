@@ -12,7 +12,7 @@ use electd::logger::init_logger;
 use electd::node::Node;
 use electd::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage, RocksDbLogStorage};
 use electd::raft::{Committed, LogIndex, NodeId, Timeouts};
-use electd::stm::{KvCommand, LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
+use electd::stm::{KvRequest, LoggingStm, RocksDbKvReader, RocksDbKvStm, StmError};
 use log::{error, info, warn};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
@@ -73,7 +73,7 @@ async fn main() -> ExitCode {
         }
     };
     let peer_ids: Vec<NodeId> = peers.iter().map(|peer| peer.id.clone()).collect();
-    let transport = udp::transport::<KvCommand>(socket, peers);
+    let transport = udp::transport::<KvRequest>(socket, peers);
 
     let storage = match open_storage(&cfg) {
         Ok(storage) => storage,
@@ -82,7 +82,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (committed, committed_stream) = event_stream::<Committed<KvCommand>>();
+    let (committed, committed_stream) = event_stream::<Committed<KvRequest>>();
     let (stm, kv_reader, applied_len) = match spawn_stm(&cfg, committed_stream) {
         Ok(stm) => stm,
         Err(err) => {
@@ -176,13 +176,13 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvCommand>>, LogStorageError> {
+fn open_storage(cfg: &ElectdConfig) -> Result<Box<dyn LogStorage<KvRequest>>, LogStorageError> {
     info!("log storage type: {:?}", cfg.log_storage);
-    let storage: Box<dyn LogStorage<KvCommand>> = match cfg.log_storage {
-        LogStorageKind::Mem => Box::new(MemLogStorage::<KvCommand>::new()),
+    let storage: Box<dyn LogStorage<KvRequest>> = match cfg.log_storage {
+        LogStorageKind::Mem => Box::new(MemLogStorage::<KvRequest>::new()),
         LogStorageKind::RocksDb => {
             let log_path = Path::new(&cfg.data_dir).join(&cfg.id).join("log");
-            let storage = RocksDbLogStorage::<KvCommand>::open(&log_path)?;
+            let storage = RocksDbLogStorage::<KvRequest>::open(&log_path)?;
             Box::new(storage)
         }
     };
@@ -193,7 +193,7 @@ type StmTask = JoinHandle<Result<(), StmError>>;
 
 fn spawn_stm(
     cfg: &ElectdConfig,
-    committed: ReceiverStream<Committed<KvCommand>>,
+    committed: ReceiverStream<Committed<KvRequest>>,
 ) -> Result<(StmTask, Option<RocksDbKvReader>, LogIndex), StmError> {
     info!("state machine backend: {:?}", cfg.stm_backend);
     let stm = match cfg.stm_backend {

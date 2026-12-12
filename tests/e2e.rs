@@ -64,6 +64,92 @@ async fn put_reaches_state_machine_of_every_node() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+#[tokio::test]
+async fn retried_put_is_applied_once() -> Result<(), Box<dyn Error>> {
+    let cluster = Cluster::start()?;
+
+    let client = Client::builder().no_proxy().build()?;
+
+    let nodes = &cluster.nodes;
+    let leader = eventually("all nodes to know the same leader", async || {
+        agreed_leader(&client, nodes).await
+    })
+    .await;
+    // the header must survive the redirect to the leader
+    let follower = nodes
+        .iter()
+        .find(|node| node.id != leader)
+        .expect("only one node is the leader");
+
+    let status = put(&client, follower, "k", "v1", Some("key1")).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_value(&client, nodes, "k", "v1").await;
+
+    let status = put(&client, follower, "k", "v2", None).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_value(&client, nodes, "k", "v2").await;
+
+    let status = put(&client, follower, "k", "v1", Some("key1")).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // the log keeps the order of writes: once the marker is applied, the retry is handled too
+    let status = put(&client, follower, "marker", "done", None).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for_value(&client, nodes, "marker", "done").await;
+
+    for node in nodes {
+        let value = value_of(&client, node, "k").await;
+        assert_eq!(value.as_deref(), Some("v2"), "wrong value on {}", node.id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn too_long_idempotency_key_is_rejected() -> Result<(), Box<dyn Error>> {
+    let cluster = Cluster::start()?;
+
+    let client = Client::builder().no_proxy().build()?;
+
+    let node = &cluster.nodes[0];
+    let too_long = "k".repeat(65);
+    let key = Some(too_long.as_str());
+    // the key is checked before the leader, so the node only has to be up
+    let status = eventually("the node to answer", async || {
+        put(&client, node, "k", "v", key).await.ok()
+    })
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+async fn put(
+    client: &Client,
+    node: &Node,
+    key: &str,
+    value: &str,
+    idempotency_key: Option<&str>,
+) -> reqwest::Result<StatusCode> {
+    let url = format!("{}/kv/{}", node.url, key);
+    let body = ValueBody {
+        value: value.to_string(),
+    };
+    let mut request = client.put(url).json(&body);
+    if let Some(idempotency_key) = idempotency_key {
+        request = request.header("Idempotency-Key", idempotency_key);
+    }
+    Ok(request.send().await?.status())
+}
+
+async fn wait_for_value(client: &Client, nodes: &[Node], key: &str, value: &str) {
+    for node in nodes {
+        let what = format!("{} to have {}={}", node.id, key, value);
+        eventually(&what, async || {
+            let current = value_of(client, node, key).await?;
+            (current == value).then_some(())
+        })
+        .await;
+    }
+}
+
 async fn eventually<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + TIMEOUT;
     loop {

@@ -34,14 +34,15 @@ Find more examples bellow.
 
 ## What works now
 
-- **Leader election** with random timeouts and votes that survive restarts.
-- **Log replication** that repairs follower logs until they match the leader's log.
-- **Commit** once a majority has an entry from the leader's current term.
-- **Log storage** in RocksDB or in memory.
-- **Key-value state machine** in RocksDB that does not apply entries twice after a restart.
-- **HTTP API** on every node, with writes redirected to the leader.
-- **Graceful shutdown** on Ctrl+C or SIGTERM.
-- **Tests** for each role, for a simulated cluster with network splits and end to end with 3 processes.
+- **Leader election** with random timeouts and votes that survive restarts
+- **Log replication** that repairs follower logs until they match the leader's log
+- **Commit** once a majority has an entry from the leader's current term
+- **Log storage** in RocksDB or in memory
+- **Key-value state machine** in RocksDB that does not apply entries twice after a restart
+- **HTTP API** on every node, with writes redirected to the leader
+- **Idempotency keys** for writes
+- **Graceful shutdown** on Ctrl+C or SIGTERM
+- **Tests** for each role, for a simulated cluster with network splits and end to end with 3 processes
 
 ## Design principles
 
@@ -93,6 +94,13 @@ http --follow DELETE localhost:8080/kv/greeting          # 202 Accepted
 | `DELETE` | `/kv/{key}` | Deletes a key. |
 
 Writes go to the leader. Reads come from the node you ask.
+
+`PUT` and `DELETE` have an optional `Idempotency-Key` header which allows providing request idempotency key.
+So a client can retry a write safely:
+```sh
+http --follow PUT localhost:8080/kv/greeting Idempotency-Key:3f2a9c value=hello # 202 Accepted, applied
+http --follow PUT localhost:8080/kv/greeting Idempotency-Key:3f2a9c value=hello # 202 Accepted, skipped
+```
 
 ## Library API
 

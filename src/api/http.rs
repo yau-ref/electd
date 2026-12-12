@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Json, Path, State};
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use log::error;
@@ -11,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::raft::NodeId;
-use crate::stm::{KvCommand, RocksDbKvReader, StmError};
+use crate::stm::{IdempotencyKey, KvCommand, KvRequest, RocksDbKvReader, StmError};
+
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 struct Context {
-    commands: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvRequest>,
     // None when the state machine cannot be read (stm_backend = "log")
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
@@ -35,7 +38,7 @@ struct LeaderBody {
 
 pub async fn start_http_api(
     addr: SocketAddr,
-    commands: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvRequest>,
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
     own_id: NodeId,
@@ -68,6 +71,7 @@ pub async fn start_http_api(
 async fn set_value(
     State(ctx): State<Arc<Context>>,
     uri: Uri,
+    headers: HeaderMap,
     Path(key): Path<String>,
     Json(body): Json<ValueBody>,
 ) -> Response {
@@ -75,18 +79,23 @@ async fn set_value(
         key,
         value: body.value,
     };
-    submit(&ctx, &uri, cmd).await
+    submit(&ctx, &uri, &headers, cmd).await
 }
 
 async fn delete_value(
     State(ctx): State<Arc<Context>>,
     uri: Uri,
+    headers: HeaderMap,
     Path(key): Path<String>,
 ) -> Response {
-    submit(&ctx, &uri, KvCommand::Delete { key }).await
+    submit(&ctx, &uri, &headers, KvCommand::Delete { key }).await
 }
 
-async fn submit(ctx: &Context, uri: &Uri, cmd: KvCommand) -> Response {
+async fn submit(ctx: &Context, uri: &Uri, headers: &HeaderMap, cmd: KvCommand) -> Response {
+    let idempotency_key = match idempotency_key(headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
     let leader = ctx.leader.borrow().clone();
     match leader {
         None => (StatusCode::SERVICE_UNAVAILABLE, "no leader yet").into_response(),
@@ -99,11 +108,34 @@ async fn submit(ctx: &Context, uri: &Uri, cmd: KvCommand) -> Response {
             let location = format!("http://{}{}", addr, path);
             Redirect::temporary(&location).into_response()
         }
-        Some(_) => match ctx.commands.send(cmd).await {
-            Ok(()) => StatusCode::ACCEPTED.into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
+        Some(_) => {
+            let request = KvRequest {
+                idempotency_key,
+                command: cmd,
+            };
+            match ctx.commands.send(request).await {
+                Ok(()) => StatusCode::ACCEPTED.into_response(),
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
     }
+}
+
+fn idempotency_key(headers: &HeaderMap) -> Result<Option<IdempotencyKey>, Response> {
+    let Some(value) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
+        return Ok(None);
+    };
+    let key = value
+        .to_str()
+        .map_err(bad_idempotency_key)?
+        .parse::<IdempotencyKey>()
+        .map_err(bad_idempotency_key)?;
+    Ok(Some(key))
+}
+
+fn bad_idempotency_key(err: impl Display) -> Response {
+    let msg = format!("invalid Idempotency-Key header: {}", err);
+    (StatusCode::BAD_REQUEST, msg).into_response()
 }
 
 async fn get_value(

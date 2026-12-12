@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::raft::NodeId;
-use crate::stm::{KvCommand, RocksDbKvReader, StmError};
+use crate::stm::{KvCommand, KvRequest, RocksDbKvReader, StmError};
 
 struct Context {
-    commands: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvRequest>,
     // None when the state machine cannot be read (stm_backend = "log")
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
@@ -35,7 +35,7 @@ struct LeaderBody {
 
 pub async fn start_http_api(
     addr: SocketAddr,
-    commands: mpsc::Sender<KvCommand>,
+    commands: mpsc::Sender<KvRequest>,
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
     own_id: NodeId,
@@ -99,10 +99,17 @@ async fn submit(ctx: &Context, uri: &Uri, cmd: KvCommand) -> Response {
             let location = format!("http://{}{}", addr, path);
             Redirect::temporary(&location).into_response()
         }
-        Some(_) => match ctx.commands.send(cmd).await {
-            Ok(()) => StatusCode::ACCEPTED.into_response(),
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
+        Some(_) => {
+            // todo: read the key from the Idempotency-Key header
+            let request = KvRequest {
+                idempotency_key: None,
+                command: cmd,
+            };
+            match ctx.commands.send(request).await {
+                Ok(()) => StatusCode::ACCEPTED.into_response(),
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
     }
 }
 

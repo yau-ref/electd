@@ -15,6 +15,7 @@ use crate::raft::NodeId;
 use crate::stm::{IdempotencyKey, KvCommand, KvRequest, RocksDbKvReader, StmError};
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+const LEADER_ONLY_HEADER: &str = "leader-only";
 
 struct Context {
     commands: mpsc::Sender<KvRequest>,
@@ -96,27 +97,51 @@ async fn submit(ctx: &Context, uri: &Uri, headers: &HeaderMap, cmd: KvCommand) -
         Ok(key) => key,
         Err(response) => return response,
     };
+    if let Err(not_leader) = ensure_leader(ctx, uri) {
+        return not_leader.into_response();
+    }
+    let request = KvRequest {
+        idempotency_key,
+        command: cmd,
+    };
+    match ctx.commands.send(request).await {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+enum NotLeader {
+    NoLeader,
+    Redirect(String),
+    UnknownAddress(NodeId),
+}
+
+impl IntoResponse for NotLeader {
+    fn into_response(self) -> Response {
+        match self {
+            NotLeader::NoLeader => {
+                (StatusCode::SERVICE_UNAVAILABLE, "no leader yet").into_response()
+            }
+            NotLeader::Redirect(location) => Redirect::temporary(&location).into_response(),
+            NotLeader::UnknownAddress(leader) => {
+                error!("no http address for leader {}", leader);
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        }
+    }
+}
+
+fn ensure_leader(ctx: &Context, uri: &Uri) -> Result<(), NotLeader> {
     let leader = ctx.leader.borrow().clone();
     match leader {
-        None => (StatusCode::SERVICE_UNAVAILABLE, "no leader yet").into_response(),
-        Some(leader) if leader != ctx.own_id => {
+        None => Err(NotLeader::NoLeader),
+        Some(leader) if leader == ctx.own_id => Ok(()),
+        Some(leader) => {
             let Some(addr) = ctx.nodes.get(&leader) else {
-                error!("no http address for leader {}", leader);
-                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                return Err(NotLeader::UnknownAddress(leader));
             };
             let path = uri.path_and_query().map_or("/", |path| path.as_str());
-            let location = format!("http://{}{}", addr, path);
-            Redirect::temporary(&location).into_response()
-        }
-        Some(_) => {
-            let request = KvRequest {
-                idempotency_key,
-                command: cmd,
-            };
-            match ctx.commands.send(request).await {
-                Ok(()) => StatusCode::ACCEPTED.into_response(),
-                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            }
+            Err(NotLeader::Redirect(format!("http://{}{}", addr, path)))
         }
     }
 }
@@ -140,16 +165,37 @@ fn bad_idempotency_key(err: impl Display) -> Response {
 
 async fn get_value(
     State(ctx): State<Arc<Context>>,
+    uri: Uri,
+    headers: HeaderMap,
     Path(key): Path<String>,
 ) -> Result<Json<ValueBody>, ReadError> {
+    check_leader_only(&ctx, &uri, &headers)?;
     let value = reader(&ctx)?.get(&key)?.ok_or(ReadError::NotFound)?;
     Ok(Json(ValueBody { value }))
 }
 
 async fn get_all(
     State(ctx): State<Arc<Context>>,
+    uri: Uri,
+    headers: HeaderMap,
 ) -> Result<Json<BTreeMap<String, String>>, ReadError> {
+    check_leader_only(&ctx, &uri, &headers)?;
     Ok(Json(reader(&ctx)?.all()?))
+}
+
+fn check_leader_only(ctx: &Context, uri: &Uri, headers: &HeaderMap) -> Result<(), ReadError> {
+    let Some(value) = headers.get(LEADER_ONLY_HEADER) else {
+        return Ok(());
+    };
+    let leader_only = value
+        .to_str()
+        .ok()
+        .and_then(|value| value.parse::<bool>().ok())
+        .ok_or(ReadError::BadLeaderOnly)?;
+    if leader_only {
+        ensure_leader(ctx, uri)?;
+    }
+    Ok(())
 }
 
 fn reader(ctx: &Context) -> Result<&RocksDbKvReader, ReadError> {
@@ -159,12 +205,20 @@ fn reader(ctx: &Context) -> Result<&RocksDbKvReader, ReadError> {
 enum ReadError {
     NotSupported,
     NotFound,
+    BadLeaderOnly,
+    NotLeader(NotLeader),
     Stm(StmError),
 }
 
 impl From<StmError> for ReadError {
     fn from(err: StmError) -> Self {
         ReadError::Stm(err)
+    }
+}
+
+impl From<NotLeader> for ReadError {
+    fn from(not_leader: NotLeader) -> Self {
+        ReadError::NotLeader(not_leader)
     }
 }
 
@@ -176,6 +230,11 @@ impl IntoResponse for ReadError {
                 (StatusCode::NOT_IMPLEMENTED, msg).into_response()
             }
             ReadError::NotFound => StatusCode::NOT_FOUND.into_response(),
+            ReadError::BadLeaderOnly => {
+                let msg = "invalid Leader-Only header: expected true or false";
+                (StatusCode::BAD_REQUEST, msg).into_response()
+            }
+            ReadError::NotLeader(not_leader) => not_leader.into_response(),
             ReadError::Stm(err) => {
                 error!("stm read failed: {}", err);
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()

@@ -95,6 +95,13 @@ http --follow DELETE localhost:8080/kv/greeting          # 202 Accepted
 
 Writes go to the leader. Reads come from the node you ask.
 
+`GET` requests have an optional `Leader-Only` header. With `Leader-Only: true` only the leader serves the read.
+A follower redirects it to the leader:
+```sh
+http --follow localhost:8081/kv/greeting Leader-Only:true # {"value": "hello"}, from the leader
+```
+These reads are still not linearizable. A leader that has lost its role without knowing it can return stale data.
+
 `PUT` and `DELETE` have an optional `Idempotency-Key` header which allows providing request idempotency key.
 So a client can retry a write safely:
 ```sh

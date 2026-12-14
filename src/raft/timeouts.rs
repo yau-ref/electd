@@ -2,13 +2,13 @@ use super::error::TimeoutsError;
 use std::ops::RangeInclusive;
 use tokio::time::Duration;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Timeouts {
     /// Starts an election when no heartbeat comes from the leader,
     /// and restarts an ongoing election that takes too long.
-    /// The caller picks it at random, so nodes don't time out together
-    /// (the paper uses a value between 150ms and 300ms)
-    pub election: Duration,
+    /// A new value is picked from this range on every reset of the timer,
+    /// so nodes don't time out together (the paper uses 150ms to 300ms)
+    pub election: RangeInclusive<Duration>,
     /// Interval between ticks - the leader sends a heartbeat on each tick.
     /// Should be about 1/10 of the election timeout
     pub heartbeat: Duration,
@@ -20,10 +20,10 @@ impl Timeouts {
     pub const HEARTBEAT_MS: u64 = 50;
 
     pub fn default_randomized() -> Self {
+        let min = Duration::from_millis(Self::ELECTION_MIN_MS);
+        let max = Duration::from_millis(Self::ELECTION_MAX_MS);
         Timeouts {
-            election: Duration::from_millis(rand::random_range(
-                Self::ELECTION_MIN_MS..=Self::ELECTION_MAX_MS,
-            )),
+            election: min..=max,
             heartbeat: Duration::from_millis(Self::HEARTBEAT_MS),
         }
     }
@@ -38,9 +38,14 @@ impl Timeouts {
                 max: *election_ms.end(),
             });
         }
+        let (min, max) = election_ms.into_inner();
         Ok(Timeouts {
-            election: Duration::from_millis(rand::random_range(election_ms)),
+            election: Duration::from_millis(min)..=Duration::from_millis(max),
             heartbeat: Duration::from_millis(heartbeat_ms),
         })
+    }
+
+    pub(super) fn random_election(&self) -> Duration {
+        rand::random_range(self.election.clone())
     }
 }

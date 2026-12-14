@@ -13,16 +13,16 @@ use crate::raft::{
 #[derive(Debug, PartialEq)]
 pub struct Follower {
     pub(super) term: Term,
-    pub(super) last_heartbeat: Instant,
+    pub(super) election_deadline: Instant,
     pub(super) leader_id: Option<NodeId>,
     pub(super) voted_for: Option<NodeId>,
 }
 
 impl Follower {
-    pub(super) fn new(term: Term, now: Instant) -> Self {
+    pub(super) fn new(term: Term, election_deadline: Instant) -> Self {
         Follower {
             term,
-            last_heartbeat: now,
+            election_deadline,
             leader_id: None,
             voted_for: None,
         }
@@ -63,23 +63,13 @@ impl Follower {
         ctx: &Context<'_, C>,
         now: Instant,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
-        if now - self.last_heartbeat > ctx.timeouts.election {
+        if now > self.election_deadline {
             let new_term = self.term + 1;
             info!(
                 "{} | No leader for too long, starting election, term = {}",
                 self, new_term
             );
-            let log_length = ctx.log.len();
-            let log_term = ctx.log.prefix_term(log_length)?.unwrap_or(0);
-            Ok((
-                NodeRaftState::Candidate(Candidate::new(new_term, ctx.own_id, now)),
-                StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
-                    term: new_term,
-                    candidate_id: ctx.own_id.clone(),
-                    log_length,
-                    log_term,
-                })]),
-            ))
+            Candidate::start_election(ctx, new_term, now)
         } else {
             Ok((NodeRaftState::Follower(self), StepOutput::default()))
         }
@@ -125,11 +115,15 @@ impl Follower {
             },
         ));
 
-        let last_heartbeat = if agreed { now } else { self.last_heartbeat };
+        let election_deadline = if agreed {
+            ctx.election_deadline(now)
+        } else {
+            self.election_deadline
+        };
         Ok((
             NodeRaftState::Follower(Follower {
                 term,
-                last_heartbeat,
+                election_deadline,
                 voted_for,
                 leader_id,
             }),
@@ -203,10 +197,14 @@ impl Follower {
             },
         ));
 
-        let last_heartbeat = if accepted { now } else { state.last_heartbeat };
+        let election_deadline = if accepted {
+            ctx.election_deadline(now)
+        } else {
+            state.election_deadline
+        };
         Ok((
             NodeRaftState::Follower(Follower {
-                last_heartbeat,
+                election_deadline,
                 ..state
             }),
             StepOutput {
@@ -267,7 +265,7 @@ mod tests {
 
         let (new_state, out) = Follower {
             term,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -276,11 +274,9 @@ mod tests {
         assert!(matches!(new_state, NodeRaftState::Follower(_)));
         assert!(out.msgs.is_empty());
 
-        let last_heartbeat = now - (raft.timeouts.election + Duration::from_millis(1));
-
         let (new_state, out) = Follower {
             term,
-            last_heartbeat,
+            election_deadline: now - Duration::from_millis(1),
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -303,13 +299,41 @@ mod tests {
     }
 
     #[test]
+    fn follower_picks_new_election_timeout_on_each_heartbeat() -> Result<(), LogStorageError> {
+        let (mut raft, _, _) = test_raft(1);
+        let now = Instant::now();
+        let heartbeat = || {
+            Event::Msg(RaftMsg::AppendRequest(AppendRequest {
+                leader_id: "node1".into(),
+                term: 1,
+                log_prefix_len: 0,
+                log_prefix_term: 0,
+                commit_len: 0,
+                log_entries: vec![],
+            }))
+        };
+
+        let mut follower = Follower::new(1, now);
+        for timeout_ms in [150, 300, 220] {
+            let timeout = Duration::from_millis(timeout_ms);
+            let (new_state, _) = follower.act(raft.context(timeout), heartbeat(), now)?;
+            let NodeRaftState::Follower(next) = new_state else {
+                panic!("node should stay a follower");
+            };
+            assert_eq!(next.election_deadline, now + timeout);
+            follower = next;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn follower_grants_vote_request_for_newer_term() -> Result<(), LogStorageError> {
         let (mut raft, _, _) = test_raft(2);
         let now = Instant::now();
 
         let (_, out) = Follower {
             term: 0,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: None,
         }
@@ -342,7 +366,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: None,
         }
@@ -376,7 +400,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: Some("node1".into()),
         }
@@ -410,7 +434,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 2,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: None,
         }
@@ -446,7 +470,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 2,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: None,
         }
@@ -482,7 +506,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 2,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: None,
         }
@@ -516,7 +540,7 @@ mod tests {
 
         let (new_state, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -589,7 +613,7 @@ mod tests {
         // a heartbeat that only checks the first entry
         let (_, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -631,7 +655,7 @@ mod tests {
 
         let (_, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -669,7 +693,7 @@ mod tests {
         // entries arrive, but the leader has not committed them yet
         let (new_state, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node1".into()),
             voted_for: None,
         }
@@ -780,7 +804,7 @@ mod tests {
         // the node voted for another candidate, so it does not know the leader yet
         let (new_state, out) = Follower {
             term: 1,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: None,
             voted_for: Some("node2".into()),
         }
@@ -826,7 +850,7 @@ mod tests {
 
         let (new_state, out) = Follower {
             term: 2,
-            last_heartbeat: now,
+            election_deadline: now,
             leader_id: Some("node2".into()),
             voted_for: None,
         }

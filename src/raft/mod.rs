@@ -27,7 +27,7 @@ use log::info;
 use log_storage::{LogStorage, LogStorageError};
 use output::StepOutput;
 use state::NodeRaftState;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
@@ -90,7 +90,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
     }
 
     pub async fn run(mut self, shutdown: CancellationToken) -> Result<(), RaftError> {
-        let mut state = NodeRaftState::initial(self.log_storage.persistent_state(), Instant::now());
+        let deadline = Instant::now() + self.timeouts.random_election();
+        let mut state = NodeRaftState::initial(self.log_storage.persistent_state(), deadline);
 
         // todo: consider setting interval.set_missed_tick_behavior
         let mut ticks = interval(self.timeouts.heartbeat);
@@ -100,7 +101,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             _ = ticks.tick() => Some(Event::Tick),
             event = self.events.next() => event,
         } {
-            let (new_state, output) = self.tick(state, event, Instant::now())?;
+            let election_timeout = self.timeouts.random_election();
+            let (new_state, output) = self.tick(state, event, Instant::now(), election_timeout)?;
             self.persist_state_and_log(&new_state).await?;
             // read the committed commands only after the log is persisted
             let committed = match output.commit_len {
@@ -138,19 +140,21 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         state: NodeRaftState,
         event: Event<C>,
         now: Instant,
+        election_timeout: Duration,
     ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
+        let ctx = self.context(election_timeout);
         match state {
-            NodeRaftState::Leader(leader) => leader.act(self.ctx(), event, now),
-            NodeRaftState::Candidate(candidate) => candidate.act(self.ctx(), event, now),
-            NodeRaftState::Follower(follower) => follower.act(self.ctx(), event, now),
+            NodeRaftState::Leader(leader) => leader.act(ctx, event, now),
+            NodeRaftState::Candidate(candidate) => candidate.act(ctx, event, now),
+            NodeRaftState::Follower(follower) => follower.act(ctx, event, now),
         }
     }
 
-    fn ctx(&mut self) -> Context<'_, C> {
+    fn context(&mut self, election_timeout: Duration) -> Context<'_, C> {
         Context {
             own_id: &self.own_id,
             peers: &self.peers,
-            timeouts: self.timeouts,
+            election_timeout,
             commit_len: self.commit_len,
             log: &mut self.log_storage,
         }
@@ -213,7 +217,9 @@ mod tests {
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
     };
-    use crate::raft::test_utils::{TEST_TIMEOUTS, noop_entry, set_entry, test_raft};
+    use crate::raft::test_utils::{
+        TEST_ELECTION_TIMEOUT, TEST_TIMEOUTS, noop_entry, set_entry, test_raft,
+    };
     use crate::stm::KvCommand;
 
     /// Memory storage where every `persist()` fails, like on a full disk.
@@ -388,6 +394,7 @@ mod tests {
                 log_term: 0,
             }),
             now,
+            TEST_ELECTION_TIMEOUT,
         )?;
 
         assert!(matches!(

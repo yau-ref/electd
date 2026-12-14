@@ -32,6 +32,28 @@ fn cluster_elects_one_leader_and_commits() -> Result<(), LogStorageError> {
     Ok(())
 }
 
+/// Two candidates split the votes, so no one wins term 1.
+/// The first one to time out starts term 2 right away and wins it.
+#[test]
+fn split_vote_ends_when_a_candidate_times_out() -> Result<(), LogStorageError> {
+    let mut cluster = TestCluster::new(4);
+    // each candidate reaches one other node only, so both get 2 of 4 votes
+    cluster.partition(&[&[0, 2], &[1, 3]]);
+    cluster.pass_election_timeout(0);
+    cluster.pass_election_timeout(1);
+    cluster.tick(0)?;
+    cluster.tick(1)?;
+    cluster.deliver_all()?;
+    cluster.heal();
+    assert!(cluster.leaders().is_empty());
+
+    cluster.pass_election_timeout(0);
+    cluster.tick(0)?;
+    cluster.deliver_all()?;
+    assert_eq!(cluster.leaders(), [(0, 2)]);
+    Ok(())
+}
+
 /// A network split leaves the old leader in the minority, and the majority elects a new one.
 /// For a while two nodes think they lead, but only the one with a majority can commit.
 /// After the split heals, the old leader steps down and drops its uncommitted entry.

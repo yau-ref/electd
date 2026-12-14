@@ -150,7 +150,7 @@ mod tests {
             committed,
             0,
             Timeouts {
-                election: Duration::from_millis(5000),
+                election: Duration::from_millis(5000)..=Duration::from_millis(5000),
                 heartbeat: Duration::from_millis(3000),
             },
         );

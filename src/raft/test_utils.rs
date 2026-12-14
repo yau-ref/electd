@@ -5,20 +5,30 @@ use futures::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::io::event_stream;
+use crate::raft::context::Context;
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage};
 use crate::raft::{
-    Committed, Entry, Event, NodeId, NodeOutput, NodeRaftState, Payload, PeerChannels, Raft,
-    RaftMsg, Term, Timeouts,
+    Command, Committed, Entry, Event, NodeId, NodeOutput, NodeRaftState, Payload, PeerChannels,
+    Raft, RaftMsg, Term, Timeouts,
 };
 use crate::stm::KvCommand;
 
+pub(super) const TEST_ELECTION_TIMEOUT: Duration = Duration::from_millis(5000);
+
 /// Fixed timeouts, so tests don't depend on a random value.
 pub(super) const TEST_TIMEOUTS: Timeouts = Timeouts {
-    election: Duration::from_millis(5000),
+    election: TEST_ELECTION_TIMEOUT..=TEST_ELECTION_TIMEOUT,
     heartbeat: Duration::from_millis(3000),
 };
 
 type TestRaft = Raft<KvCommand, MemLogStorage<KvCommand>>;
+
+impl<C: Command, S: LogStorage<C>> Raft<C, S> {
+    /// Context for one step, with the fixed test election timeout.
+    pub(super) fn ctx(&mut self) -> Context<'_, C> {
+        self.context(TEST_ELECTION_TIMEOUT)
+    }
+}
 
 /// Raft for "node0", with peers "node1" to "node{num_peers}".
 pub(super) fn test_raft(
@@ -119,12 +129,13 @@ impl TestCluster {
             .map(|index| format!("node{}", index).into())
             .collect();
         let now = Instant::now();
+        let deadline = now + TEST_ELECTION_TIMEOUT;
         let nodes = ids
             .iter()
             .map(|own_id| {
                 let peers = ids.iter().filter(|id| *id != own_id).cloned().collect();
                 let (raft, _, _) = test_node(own_id.clone(), peers);
-                let state = NodeRaftState::initial(raft.log_storage.persistent_state(), now);
+                let state = NodeRaftState::initial(raft.log_storage.persistent_state(), deadline);
                 ClusterNode {
                     raft,
                     state: Some(state),
@@ -158,7 +169,7 @@ impl TestCluster {
     /// Moves the clock of one node just past the election timeout.
     /// A follower then starts an election on its next tick.
     pub(super) fn pass_election_timeout(&mut self, index: usize) {
-        self.nodes[index].now += TEST_TIMEOUTS.election + Duration::from_millis(1);
+        self.nodes[index].now += TEST_ELECTION_TIMEOUT + Duration::from_millis(1);
     }
 
     pub(super) fn tick(&mut self, index: usize) -> Result<(), LogStorageError> {
@@ -216,7 +227,8 @@ impl TestCluster {
     fn step(&mut self, index: usize, event: Event<KvCommand>) -> Result<(), LogStorageError> {
         let node = &mut self.nodes[index];
         let state = node.state.take().expect("no other step runs");
-        let (new_state, output) = node.raft.tick(state, event, node.now)?;
+        let now = node.now;
+        let (new_state, output) = node.raft.tick(state, event, now, TEST_ELECTION_TIMEOUT)?;
         node.raft.save_persistent_state(&new_state)?;
         if let Some(len) = output.commit_len
             && let Some(batch) = node.raft.commit(len)?

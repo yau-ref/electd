@@ -45,7 +45,8 @@ impl Leader {
                 "{} | Found newer term {}, I'm not a leader anymore",
                 self, new_term
             );
-            return Follower::new(new_term, now).act(ctx, event, now);
+            let follower = Follower::new(new_term, ctx.election_deadline(now));
+            return follower.act(ctx, event, now);
         }
 
         match event {
@@ -197,7 +198,7 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::follower::Follower;
-    use crate::raft::test_utils::{noop_entry, set_entry, test_raft};
+    use crate::raft::test_utils::{TEST_ELECTION_TIMEOUT, noop_entry, set_entry, test_raft};
     use crate::raft::{AppendRequest, Committed, Event, NodeId, NodeOutput, RaftMsg};
     use crate::stm::KvCommand;
 
@@ -722,7 +723,7 @@ mod tests {
             new_state,
             NodeRaftState::Follower(Follower {
                 term: term + 1,
-                last_heartbeat: now,
+                election_deadline: now + TEST_ELECTION_TIMEOUT,
                 leader_id: Some("node1".into()),
                 voted_for: None,
             })
@@ -762,7 +763,7 @@ mod tests {
 
         assert_eq!(
             new_state,
-            NodeRaftState::Follower(Follower::new(term + 1, now))
+            NodeRaftState::Follower(Follower::new(term + 1, now + TEST_ELECTION_TIMEOUT))
         );
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
         assert_eq!(out.commit_len, None);

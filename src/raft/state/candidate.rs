@@ -14,15 +14,15 @@ use crate::raft::{Command, Entry, Event, NodeId, Payload, RaftMsg, StepOutput, T
 pub struct Candidate {
     pub(super) term: Term,
     pub(super) votes: HashSet<NodeId>,
-    pub(super) election_started: Instant,
+    pub(super) election_deadline: Instant,
 }
 
 impl Candidate {
-    pub(super) fn new(term: Term, own_id: &NodeId, now: Instant) -> Self {
+    pub(super) fn new(term: Term, own_id: &NodeId, election_deadline: Instant) -> Self {
         Candidate {
             term,
             votes: HashSet::from([own_id.clone()]),
-            election_started: now,
+            election_deadline,
         }
     }
 
@@ -41,21 +41,22 @@ impl Candidate {
                     "{} | Found newer term {}, going to become follower",
                     self, msg_term
                 );
-                return Follower::new(msg_term, now).act(ctx, event, now);
+                let follower = Follower::new(msg_term, ctx.election_deadline(now));
+                return follower.act(ctx, event, now);
             }
             if msg_term == self.term && matches!(msg, RaftMsg::AppendRequest(_)) {
                 // another node won the election in this term
                 info!("{} | Another node is the leader of term {}", self, msg_term);
                 let follower = Follower {
                     voted_for: Some(ctx.own_id.clone()),
-                    ..Follower::new(self.term, now)
+                    ..Follower::new(self.term, ctx.election_deadline(now))
                 };
                 return follower.act(ctx, event, now);
             }
         }
 
-        if now - self.election_started > ctx.timeouts.election {
-            return Ok(self.on_election_timeout(ctx.own_id, now));
+        if now > self.election_deadline {
+            return Ok(self.on_election_timeout(&ctx, now));
         }
 
         match event {
@@ -70,17 +71,17 @@ impl Candidate {
 
     fn on_election_timeout<C>(
         self,
-        own_id: &NodeId,
+        ctx: &Context<'_, C>,
         now: Instant,
     ) -> (NodeRaftState, StepOutput<C>) {
         info!("{} | Restarting elections as timeout reached!", self);
         (
             NodeRaftState::Follower(Follower {
                 term: self.term,
-                last_heartbeat: now,
+                election_deadline: ctx.election_deadline(now),
                 leader_id: None,
                 // recording self-vote
-                voted_for: Some(own_id.clone()),
+                voted_for: Some(ctx.own_id.clone()),
             }),
             StepOutput::default(),
         )
@@ -137,7 +138,7 @@ mod tests {
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::follower::Follower;
     use crate::raft::state::leader::Leader;
-    use crate::raft::test_utils::{noop_entry, test_raft};
+    use crate::raft::test_utils::{TEST_ELECTION_TIMEOUT, noop_entry, test_raft};
     use crate::raft::{AppendRequest, Event, NodeOutput, RaftMsg, Term};
     use crate::stm::KvCommand;
 
@@ -261,7 +262,7 @@ mod tests {
             new_state,
             NodeRaftState::Follower(Follower {
                 term,
-                last_heartbeat: now,
+                election_deadline: now + TEST_ELECTION_TIMEOUT,
                 leader_id: Some("node1".into()),
                 // the candidate voted for itself in this term
                 voted_for: Some("node0".into()),
@@ -302,7 +303,7 @@ mod tests {
 
         assert_eq!(
             new_state,
-            NodeRaftState::Follower(Follower::new(term + 1, now))
+            NodeRaftState::Follower(Follower::new(term + 1, now + TEST_ELECTION_TIMEOUT))
         );
         assert!(out.msgs.is_empty(), "unexpected msgs: {:?}", out.msgs);
         Ok(())

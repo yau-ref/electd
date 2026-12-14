@@ -20,11 +20,11 @@ pub(super) enum NodeRaftState {
 
 impl NodeRaftState {
     /// A node starts as a follower, with the term and vote it saved before a restart
-    pub(super) fn initial(persistent: &PersistentState, now: Instant) -> Self {
+    pub(super) fn initial(persistent: &PersistentState, election_deadline: Instant) -> Self {
         let PersistentState { term, vote } = persistent;
         NodeRaftState::Follower(Follower {
             voted_for: vote.clone(),
-            ..Follower::new(*term, now)
+            ..Follower::new(*term, election_deadline)
         })
     }
 

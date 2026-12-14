@@ -8,7 +8,7 @@ use super::follower::Follower;
 use super::leader::Leader;
 use crate::raft::context::Context;
 use crate::raft::log_storage::LogStorageError;
-use crate::raft::{Command, Entry, Event, NodeId, Payload, RaftMsg, StepOutput, Term};
+use crate::raft::{Command, Entry, Event, NodeId, NodeOutput, Payload, RaftMsg, StepOutput, Term};
 
 #[derive(Debug, PartialEq)]
 pub struct Candidate {
@@ -24,6 +24,25 @@ impl Candidate {
             votes: HashSet::from([own_id.clone()]),
             election_deadline,
         }
+    }
+
+    pub(super) fn start_election<C: Command>(
+        ctx: &Context<'_, C>,
+        term: Term,
+        now: Instant,
+    ) -> Result<(NodeRaftState, StepOutput<C>), LogStorageError> {
+        let log_length = ctx.log.len();
+        let log_term = ctx.log.prefix_term(log_length)?.unwrap_or(0);
+        let candidate = Candidate::new(term, ctx.own_id, ctx.election_deadline(now));
+        Ok((
+            NodeRaftState::Candidate(candidate),
+            StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
+                term,
+                candidate_id: ctx.own_id.clone(),
+                log_length,
+                log_term,
+            })]),
+        ))
     }
 
     pub fn act<C: Command>(
@@ -56,7 +75,9 @@ impl Candidate {
         }
 
         if now > self.election_deadline {
-            return Ok(self.on_election_timeout(&ctx, now));
+            let new_term = self.term + 1;
+            info!("{} | Election timed out, starting term {}", self, new_term);
+            return Self::start_election(&ctx, new_term, now);
         }
 
         match event {
@@ -67,24 +88,6 @@ impl Candidate {
             }) if vote_term == self.term && granted => self.on_vote_granted(&mut ctx, sender),
             _ => Ok((NodeRaftState::Candidate(self), StepOutput::default())),
         }
-    }
-
-    fn on_election_timeout<C>(
-        self,
-        ctx: &Context<'_, C>,
-        now: Instant,
-    ) -> (NodeRaftState, StepOutput<C>) {
-        info!("{} | Restarting elections as timeout reached!", self);
-        (
-            NodeRaftState::Follower(Follower {
-                term: self.term,
-                election_deadline: ctx.election_deadline(now),
-                leader_id: None,
-                // recording self-vote
-                voted_for: Some(ctx.own_id.clone()),
-            }),
-            StepOutput::default(),
-        )
     }
 
     fn on_vote_granted<C: Command>(
@@ -131,7 +134,7 @@ impl Candidate {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::Candidate;
     use crate::raft::log_storage::{LogStorage, LogStorageError};
@@ -352,6 +355,42 @@ mod tests {
         // only its own vote is counted
         assert_eq!(candidate.votes.len(), 1);
         assert!(raft.log_storage.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_starts_next_election_right_after_timeout() -> Result<(), LogStorageError> {
+        let term = 2;
+        // 5 nodes: a majority is 3 votes
+        let (mut raft, _, _) = test_raft(4);
+        raft.log_storage.append(noop_entry(1))?;
+        let now = Instant::now();
+
+        let candidate = Candidate::new(term, &raft.own_id, now + TEST_ELECTION_TIMEOUT);
+        let (new_state, _) = candidate.act(raft.ctx(), granted_vote("node1", term), now)?;
+        let candidate = expect_candidate(new_state);
+
+        let later = now + TEST_ELECTION_TIMEOUT + Duration::from_millis(1);
+        let (new_state, out) = candidate.act(raft.ctx(), Event::Tick, later)?;
+
+        let candidate = expect_candidate(new_state);
+        assert_eq!(candidate.term, term + 1);
+        // the vote of node1 was for the old term
+        assert_eq!(candidate.votes.len(), 1);
+        assert_eq!(candidate.election_deadline, later + TEST_ELECTION_TIMEOUT);
+        assert!(
+            matches!(
+                out.msgs.as_slice(),
+                [NodeOutput::All(RaftMsg::VoteRequest {
+                    term: 3,
+                    candidate_id,
+                    log_length: 1,
+                    log_term: 1,
+                })] if &**candidate_id == "node0"
+            ),
+            "unexpected msgs: {:?}",
+            out.msgs
+        );
         Ok(())
     }
 }

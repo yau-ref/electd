@@ -69,18 +69,7 @@ impl Follower {
                 "{} | No leader for too long, starting election, term = {}",
                 self, new_term
             );
-            let log_length = ctx.log.len();
-            let log_term = ctx.log.prefix_term(log_length)?.unwrap_or(0);
-            let candidate = Candidate::new(new_term, ctx.own_id, ctx.election_deadline(now));
-            Ok((
-                NodeRaftState::Candidate(candidate),
-                StepOutput::msgs(vec![NodeOutput::All(RaftMsg::VoteRequest {
-                    term: new_term,
-                    candidate_id: ctx.own_id.clone(),
-                    log_length,
-                    log_term,
-                })]),
-            ))
+            Candidate::start_election(ctx, new_term, now)
         } else {
             Ok((NodeRaftState::Follower(self), StepOutput::default()))
         }

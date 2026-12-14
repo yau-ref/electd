@@ -26,6 +26,7 @@ impl Candidate {
         }
     }
 
+    // todo: move state transitions to state/mod.rs, so the states don't depend on each other
     pub(super) fn start_election<C: Command>(
         ctx: &Context<'_, C>,
         term: Term,

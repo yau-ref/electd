@@ -29,7 +29,7 @@ use output::StepOutput;
 use state::NodeRaftState;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tokio::time::interval;
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 
 pub struct Raft<C: Command, S: LogStorage<C>> {
@@ -93,8 +93,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let deadline = Instant::now() + self.timeouts.random_election();
         let mut state = NodeRaftState::initial(self.log_storage.persistent_state(), deadline);
 
-        // todo: consider setting interval.set_missed_tick_behavior
         let mut ticks = interval(self.timeouts.heartbeat);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         while let Some(event) = tokio::select! {
             _ = shutdown.cancelled() => None,

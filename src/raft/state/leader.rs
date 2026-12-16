@@ -94,6 +94,7 @@ impl Leader {
                     StepOutput {
                         msgs: vec![],
                         commit_len,
+                        appended: None,
                     },
                 ))
             }
@@ -183,10 +184,15 @@ impl Leader {
             term: self.term,
             payload: Payload::Command(cmd),
         };
-        ctx.log.append(entry)?;
+        // append returns the new log length
+        let index = ctx.log.append(entry)? - 1;
 
-        let msgs = self.replicate_log(ctx)?;
-        Ok((NodeRaftState::Leader(self), StepOutput::msgs(msgs)))
+        let output = StepOutput {
+            msgs: self.replicate_log(ctx)?,
+            commit_len: None,
+            appended: Some((index, self.term)),
+        };
+        Ok((NodeRaftState::Leader(self), output))
     }
 }
 
@@ -198,7 +204,9 @@ mod tests {
     use crate::raft::log_storage::{LogStorage, LogStorageError};
     use crate::raft::state::NodeRaftState;
     use crate::raft::state::follower::Follower;
-    use crate::raft::test_utils::{TEST_ELECTION_TIMEOUT, noop_entry, set_entry, test_raft};
+    use crate::raft::test_utils::{
+        TEST_ELECTION_TIMEOUT, noop_entry, set_command, set_entry, test_raft,
+    };
     use crate::raft::{AppendRequest, Committed, Event, NodeId, NodeOutput, RaftMsg};
     use crate::stm::KvCommand;
 
@@ -558,6 +566,27 @@ mod tests {
             leader,
             Leader::new(term, &raft.peers, raft.log_storage.len())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn leader_outputs_where_it_appended_a_command() -> Result<(), LogStorageError> {
+        let term = 2;
+        let (mut raft, _, _) = test_raft(2);
+        raft.log_storage.append(set_entry(1, "a", "1"))?;
+        raft.log_storage.append(noop_entry(term))?;
+
+        let leader = Leader::new(term, &raft.peers, raft.log_storage.len());
+        let (new_state, out) = leader.act(
+            raft.ctx(),
+            Event::Command(set_command("b", "2")),
+            Instant::now(),
+        )?;
+        expect_leader(new_state);
+        // the third entry, so its index is 2
+        assert_eq!(out.appended, Some((2, term)));
+        assert_eq!(raft.log_storage.entry(2)?, Some(set_entry(term, "b", "2")));
+        assert_eq!(out.commit_len, None);
         Ok(())
     }
 

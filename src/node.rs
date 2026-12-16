@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::io::{Transport, TransportTask, event_stream};
 use crate::raft::log_storage::LogStorage;
-use crate::raft::{Command, Committed, LogIndex, NodeId, Raft, RaftError, Timeouts};
+use crate::raft::{Command, Committed, LogIndex, NodeId, Proposal, Raft, RaftError, Timeouts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -21,7 +21,7 @@ pub struct Node<C: Command> {
     raft: Raft<C, Box<dyn LogStorage<C>>>,
     recv_loop: TransportTask,
     send_loop: TransportTask,
-    commands: mpsc::Sender<C>,
+    commands: mpsc::Sender<Proposal<C>>,
     leader: watch::Receiver<Option<NodeId>>,
     shutdown: CancellationToken,
 }
@@ -38,7 +38,7 @@ impl<C: Command> Node<C> {
         timeouts: Timeouts,
     ) -> Self {
         let shutdown = CancellationToken::new();
-        let (commands, app_msgs) = event_stream::<C>();
+        let (commands, app_msgs) = event_stream::<Proposal<C>>();
 
         let Transport {
             channels,
@@ -73,7 +73,7 @@ impl<C: Command> Node<C> {
         self.shutdown.clone()
     }
 
-    pub fn commands(&self) -> mpsc::Sender<C> {
+    pub fn commands(&self) -> mpsc::Sender<Proposal<C>> {
         self.commands.clone()
     }
 

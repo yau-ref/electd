@@ -210,6 +210,7 @@ impl Follower {
             StepOutput {
                 msgs: vec![response],
                 commit_len: new_commit_len,
+                appended: None,
             },
         ))
     }

@@ -9,7 +9,7 @@ use crate::raft::context::Context;
 use crate::raft::log_storage::{LogStorage, LogStorageError, MemLogStorage};
 use crate::raft::{
     Command, Committed, Entry, Event, NodeId, NodeOutput, NodeRaftState, Payload, PeerChannels,
-    Raft, RaftMsg, Term, Timeouts,
+    Proposal, Raft, RaftMsg, Term, Timeouts,
 };
 use crate::stm::KvCommand;
 
@@ -53,7 +53,7 @@ pub(super) fn test_node(
     ReceiverStream<NodeOutput<KvCommand>>,
     ReceiverStream<Committed<KvCommand>>,
 ) {
-    let (_, commands) = event_stream::<KvCommand>();
+    let (_, commands) = event_stream::<Proposal<KvCommand>>();
     let (_, inbox) = event_stream::<RaftMsg<KvCommand>>();
     let (node_output_sender, node_output) = event_stream::<NodeOutput<KvCommand>>();
     let (committed_sender, committed) = event_stream::<Committed<KvCommand>>();

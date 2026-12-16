@@ -7,6 +7,7 @@ mod event;
 pub mod log_storage;
 mod messages;
 mod output;
+mod proposal;
 mod state;
 #[cfg(test)]
 mod test_utils;
@@ -17,6 +18,7 @@ pub use entry::{Entry, Payload};
 pub use error::{RaftError, TimeoutsError};
 pub use messages::{AppendRequest, RaftMsg};
 pub use output::{Committed, NodeOutput};
+pub use proposal::{Proposal, WriteError, WriteResult};
 pub use timeouts::Timeouts;
 pub use types::{Command, LogIndex, NodeId, Term};
 
@@ -56,7 +58,7 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         own_id: NodeId,
         peers: Vec<NodeId>,
         peer_channels: PeerChannels<C>,
-        commands: BoxStream<'static, C>,
+        proposals: BoxStream<'static, Proposal<C>>,
         committed: mpsc::Sender<Committed<C>>,
         log_storage: S,
         // log entries the state machine has already applied
@@ -67,9 +69,10 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             inbox,
             outbox: node_output,
         } = peer_channels;
-        let commands = commands.map(Event::Command);
-        let inbox = inbox.map(Event::Msg);
-        let events: EventStream<C> = futures::stream::select(commands, inbox).boxed();
+        let proposals = proposals
+            .map(|Proposal { command, reply }| (Event::Command(command), Some(reply)));
+        let inbox = inbox.map(|msg| (Event::Msg(msg), None));
+        let events: EventStream<C> = futures::stream::select(proposals, inbox).boxed();
         // dropping receiver because will use subscribe() on sender
         let (leader, _) = watch::channel(None);
         Raft {
@@ -96,14 +99,22 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
         let mut ticks = interval(self.timeouts.heartbeat);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-        while let Some(event) = tokio::select! {
+        while let Some((event, reply)) = tokio::select! {
             _ = shutdown.cancelled() => None,
-            _ = ticks.tick() => Some(Event::Tick),
+            _ = ticks.tick() => Some((Event::Tick, None)),
             event = self.events.next() => event,
         } {
             let election_timeout = self.timeouts.random_election();
             let (new_state, output) = self.tick(state, event, Instant::now(), election_timeout)?;
             self.persist_state_and_log(&new_state).await?;
+            if let Some(reply) = reply {
+                let result = match output.appended {
+                    Some(_) => Ok(()),
+                    None => Err(WriteError::NotLeader),
+                };
+                // the client may be gone already
+                let _ = reply.send(result);
+            }
             // read the committed commands only after the log is persisted
             let committed = match output.commit_len {
                 Some(len) => self.commit(len)?,
@@ -206,19 +217,20 @@ mod tests {
     use std::time::Instant;
 
     use futures::StreamExt;
+    use tokio::sync::oneshot;
     use tokio::time::Duration;
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Raft,
-        RaftError, RaftMsg, Term,
+        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Proposal,
+        Raft, RaftError, RaftMsg, Term, WriteError,
     };
     use crate::io::event_stream;
     use crate::raft::log_storage::{
         LogStorage, LogStorageError, MemLogStorage, PersistFuture, PersistentState,
     };
     use crate::raft::test_utils::{
-        TEST_ELECTION_TIMEOUT, TEST_TIMEOUTS, noop_entry, set_entry, test_raft,
+        TEST_ELECTION_TIMEOUT, TEST_TIMEOUTS, noop_entry, set_command, set_entry, test_raft,
     };
     use crate::stm::KvCommand;
 
@@ -279,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn run_stops_without_sending_when_persist_fails() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (_commands_sender, commands) = event_stream::<Proposal<KvCommand>>();
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         let (node_output_sender, mut node_output) = event_stream::<NodeOutput<KvCommand>>();
         let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
@@ -331,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn run_stops_when_output_channel_is_closed() {
         // senders are kept alive, so the event stream does not end by itself
-        let (_commands_sender, commands) = event_stream::<KvCommand>();
+        let (_commands_sender, commands) = event_stream::<Proposal<KvCommand>>();
         let (inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
         // the receiver is dropped right away, like a send loop that has stopped
         let (node_output_sender, _) = event_stream::<NodeOutput<KvCommand>>();
@@ -372,6 +384,47 @@ mod tests {
             "unexpected result: {:?}",
             result
         );
+    }
+
+    #[tokio::test]
+    async fn follower_replies_not_leader_to_proposal() {
+        let (proposals_sender, proposals) = event_stream::<Proposal<KvCommand>>();
+        // kept alive, so run() does not stop by itself
+        let (_inbox_sender, inbox) = event_stream::<RaftMsg<KvCommand>>();
+        let (node_output_sender, _node_output) = event_stream::<NodeOutput<KvCommand>>();
+        let (committed_sender, _committed) = event_stream::<Committed<KvCommand>>();
+        let raft = Raft::new(
+            "node0".into(),
+            vec!["node1".into()],
+            PeerChannels {
+                inbox: inbox.boxed(),
+                outbox: node_output_sender,
+            },
+            proposals.boxed(),
+            committed_sender,
+            MemLogStorage::new(),
+            0,
+            TEST_TIMEOUTS,
+        );
+        let shutdown = CancellationToken::new();
+        let run = tokio::spawn(raft.run(shutdown.clone()));
+
+        // a new node stays a follower until its election timeout
+        let (reply, result) = oneshot::channel();
+        proposals_sender
+            .send(Proposal {
+                command: set_command("a", "1"),
+                reply,
+            })
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), result)
+            .await
+            .expect("no reply to the proposal");
+        assert_eq!(result, Ok(Err(WriteError::NotLeader)));
+
+        shutdown.cancel();
+        run.await.expect("raft task panicked").expect("raft failed");
     }
 
     #[test]

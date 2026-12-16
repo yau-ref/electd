@@ -1,5 +1,5 @@
 use super::messages::RaftMsg;
-use super::types::{LogIndex, NodeId};
+use super::types::{LogIndex, NodeId, Term};
 
 #[derive(Debug)]
 pub enum NodeOutput<C> {
@@ -20,6 +20,8 @@ pub(super) struct StepOutput<C> {
     // messages for other nodes
     pub(super) msgs: Vec<NodeOutput<C>>,
     pub(super) commit_len: Option<LogIndex>,
+    /// (index, term) of the entry, when the leader appended a client command
+    pub(super) appended: Option<(LogIndex, Term)>,
 }
 
 // written by hand: #[derive(Default)] would require C: Default
@@ -28,6 +30,7 @@ impl<C> Default for StepOutput<C> {
         StepOutput {
             msgs: vec![],
             commit_len: None,
+            appended: None,
         }
     }
 }
@@ -38,6 +41,7 @@ impl<C> StepOutput<C> {
         StepOutput {
             msgs,
             commit_len: None,
+            appended: None,
         }
     }
 }

@@ -9,16 +9,16 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use log::error;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::raft::NodeId;
+use crate::raft::{NodeId, Proposal, WriteError};
 use crate::stm::{IdempotencyKey, KvCommand, KvRequest, RocksDbKvReader, StmError};
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const LEADER_ONLY_HEADER: &str = "leader-only";
 
 struct Context {
-    commands: mpsc::Sender<KvRequest>,
+    commands: mpsc::Sender<Proposal<KvRequest>>,
     // None when the state machine cannot be read (stm_backend = "log")
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
@@ -39,7 +39,7 @@ struct LeaderBody {
 
 pub async fn start_http_api(
     addr: SocketAddr,
-    commands: mpsc::Sender<KvRequest>,
+    commands: mpsc::Sender<Proposal<KvRequest>>,
     reader: Option<RocksDbKvReader>,
     leader: watch::Receiver<Option<NodeId>>,
     own_id: NodeId,
@@ -104,8 +104,22 @@ async fn submit(ctx: &Context, uri: &Uri, headers: &HeaderMap, cmd: KvCommand) -
         idempotency_key,
         command: cmd,
     };
-    match ctx.commands.send(request).await {
-        Ok(()) => StatusCode::ACCEPTED.into_response(),
+    let (reply, result) = oneshot::channel();
+    let proposal = Proposal {
+        command: request,
+        reply,
+    };
+    if ctx.commands.send(proposal).await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match result.await {
+        Ok(Ok(())) => StatusCode::ACCEPTED.into_response(),
+        // leadership changed after the check above
+        Ok(Err(WriteError::NotLeader)) => match ensure_leader(ctx, uri) {
+            Err(not_leader) => not_leader.into_response(),
+            Ok(()) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        // raft stopped before it handled the command
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }

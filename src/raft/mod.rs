@@ -69,8 +69,8 @@ impl<C: Command, S: LogStorage<C>> Raft<C, S> {
             inbox,
             outbox: node_output,
         } = peer_channels;
-        let proposals = proposals
-            .map(|Proposal { command, reply }| (Event::Command(command), Some(reply)));
+        let proposals =
+            proposals.map(|Proposal { command, reply }| (Event::Command(command), Some(reply)));
         let inbox = inbox.map(|msg| (Event::Msg(msg), None));
         let events: EventStream<C> = futures::stream::select(proposals, inbox).boxed();
         // dropping receiver because will use subscribe() on sender
@@ -222,8 +222,8 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Proposal,
-        Raft, RaftError, RaftMsg, Term, WriteError,
+        Committed, Entry, Event, LogIndex, NodeOutput, NodeRaftState, PeerChannels, Proposal, Raft,
+        RaftError, RaftMsg, Term, WriteError,
     };
     use crate::io::event_stream;
     use crate::raft::log_storage::{

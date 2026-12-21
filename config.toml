@@ -19,6 +19,9 @@ election_timeout_max_ms = 300
 # how often the leader sends a heartbeat in ms
 heartbeat_ms = 50
 
+# how long a write waits for its commit in ms
+write_timeout_ms = 1000
+
 # all nodes of the cluster
 # addr: IP address, raft - port for messages between nodes, http - port of the HTTP API
 [nodes.node0]

@@ -45,6 +45,7 @@ pub struct ElectdConfig {
     pub election_timeout_min_ms: u64,
     pub election_timeout_max_ms: u64,
     pub heartbeat_ms: u64,
+    pub write_timeout_ms: u64,
 }
 
 impl ElectdConfig {
